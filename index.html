@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8fafc">
+  <title>Gestão & Disparo de Contracheques</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <style>
+    * { scrollbar-color: #cbd5e1 transparent; }
+    body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .shadow-card { box-shadow: 0 1px 2px rgb(15 23 42 / .04), 0 8px 24px rgb(15 23 42 / .035); }
+    .modal-backdrop { background: rgb(15 23 42 / .48); backdrop-filter: blur(3px); }
+    .toast { animation: toast-in .2s ease-out; }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    @media print { body * { visibility: hidden !important; } #modal, #modal * { visibility: visible !important; } #modal { display: flex !important; position: absolute !important; inset: 0 !important; background: white !important; padding: 0 !important; } #modal > div { box-shadow: none !important; max-width: 100% !important; } .no-print { display: none !important; } }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-800 antialiased">
+  <div class="min-h-screen">
+    <header class="no-print sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur">
+      <div class="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
+        <a href="#inicio" class="flex min-w-0 items-center gap-3">
+          <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-950 text-white"><i data-lucide="files" class="h-5 w-5"></i></span>
+          <span class="min-w-0"><span class="block truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base">Folha em Dia</span><span class="hidden text-xs text-slate-500 sm:block">Central de operações</span></span>
+        </a>
+        <div class="flex items-center gap-3">
+          <div id="robotStatus" class="flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700"><span class="relative flex h-2 w-2"><span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50"></span><span class="relative inline-flex h-2 w-2 rounded-full bg-emerald-500"></span></span><span>Robô Local: ATIVO <span class="hidden sm:inline">(Segundo Plano)</span></span></div>
+          <button id="robotToggle" class="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50" aria-label="Alterar status do robô" title="Alterar status do robô"><i data-lucide="power" class="h-4 w-4"></i></button>
+          <button class="hidden rounded-lg p-2 text-slate-500 hover:bg-slate-100 sm:block" aria-label="Notificações"><i data-lucide="bell" class="h-5 w-5"></i></button>
+          <span class="grid h-9 w-9 place-items-center rounded-full bg-blue-100 text-xs font-bold text-blue-900">OP</span>
+        </div>
+      </div>
+    </header>
+
+    <main id="inicio" class="mx-auto max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <div class="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div><p class="mb-1 text-xs font-semibold uppercase tracking-[.16em] text-blue-700">Operações · Dezembro 2026</p><h1 class="text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">Gestão & Disparo de Contracheques</h1><p class="mt-2 text-sm text-slate-500">Acompanhe sua fila e gerencie os envios de assinatura em um só lugar.</p></div>
+        <button id="importOpen" class="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-950 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-900"><i data-lucide="upload" class="h-4 w-4"></i>Importar planilha</button>
+      </div>
+
+      <section aria-label="Resumo do mês" class="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+        <div class="shadow-card rounded-xl border border-slate-200/80 bg-white p-4"><div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500">Total do mês</span><i data-lucide="files" class="h-4 w-4 text-slate-400"></i></div><div id="totalCount" class="mt-3 text-2xl font-bold tracking-tight text-slate-950">1.500</div><p class="mt-1 text-xs text-slate-400">registros na competência</p></div>
+        <div class="shadow-card rounded-xl border border-slate-200/80 bg-white p-4"><div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500">Pendentes</span><span class="h-2 w-2 rounded-full bg-amber-400"></span></div><div id="pendingCount" class="mt-3 text-2xl font-bold tracking-tight text-slate-950">0</div><p class="mt-1 text-xs text-slate-400">aguardando envio</p></div>
+        <div class="shadow-card rounded-xl border border-slate-200/80 bg-white p-4"><div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500">Aguardando assinatura</span><span class="h-2 w-2 rounded-full bg-blue-500"></span></div><div id="sentCount" class="mt-3 text-2xl font-bold tracking-tight text-slate-950">0</div><p class="mt-1 text-xs text-slate-400">enviados via Clicksign</p></div>
+        <div class="shadow-card rounded-xl border border-slate-200/80 bg-white p-4"><div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500">Assinados</span><span class="h-2 w-2 rounded-full bg-emerald-500"></span></div><div id="signedCount" class="mt-3 text-2xl font-bold tracking-tight text-slate-950">0</div><p class="mt-1 text-xs text-slate-400">concluídos com sucesso</p></div>
+        <div class="shadow-card col-span-2 rounded-xl border border-rose-200/80 bg-white p-4 sm:col-span-1"><div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500">Com erro</span><span class="h-2 w-2 rounded-full bg-rose-500"></span></div><div id="errorCount" class="mt-3 text-2xl font-bold tracking-tight text-slate-950">0</div><p class="mt-1 text-xs text-slate-400">precisam de atenção</p></div>
+      </section>
+
+      <div class="mb-6 grid gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(340px,.85fr)]">
+        <section class="shadow-card rounded-xl border border-slate-200/80 bg-white p-5 sm:p-6">
+          <div class="mb-5 flex items-start justify-between gap-3"><div><h2 class="text-base font-bold text-slate-900">Painel de execução</h2><p class="mt-1 text-sm text-slate-500">Configure e acompanhe o lote de disparo.</p></div><span class="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Lote atual</span></div>
+          <div class="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end"><label class="block"><span class="mb-1.5 block text-xs font-semibold text-slate-600">Parar até a linha</span><input id="stopLine" type="number" min="1" value="250" class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"><span class="mt-1 block text-[11px] text-slate-400">O robô encerrará o lote após esta linha.</span></label><label class="flex items-center gap-2 pb-2 text-xs font-medium text-slate-600"><input id="stopOnError" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-blue-900 focus:ring-blue-700"> Parar no primeiro erro</label></div>
+          <p class="mt-4 text-xs font-semibold text-slate-500">Em caso de falha</p><div class="mt-2 grid gap-2 sm:grid-cols-2"><label class="flex cursor-pointer items-start gap-2 rounded-lg border border-blue-200 bg-blue-50/60 p-3 text-xs text-slate-700"><input type="radio" name="failureMode" value="continue" checked class="mt-0.5 h-4 w-4 accent-blue-900"><span><b class="block font-semibold">Continuar a fila</b><span class="mt-0.5 block text-slate-500">Tratar erros ao final do lote.</span></span></label><label class="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-3 text-xs text-slate-700"><input type="radio" name="failureMode" value="stop" class="mt-0.5 h-4 w-4 accent-blue-900"><span><b class="block font-semibold">Parar imediatamente</b><span class="mt-0.5 block text-slate-500">Pausar no primeiro erro para ajuste.</span></span></label></div>
+          <div class="mt-5 flex flex-col gap-2 sm:flex-row"><button id="startBatch" class="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-blue-950 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-900"><i data-lucide="play" class="h-4 w-4"></i>Iniciar disparos</button><button id="pauseBatch" class="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"><i data-lucide="pause" class="h-4 w-4"></i>Pausar robô</button><button id="retryAll" class="inline-flex items-center justify-center gap-2 rounded-lg border border-rose-200 px-4 py-2.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-50"><i data-lucide="rotate-cw" class="h-4 w-4"></i>Reprocessar erros</button></div>
+          <div id="batchProgress" class="mt-4 hidden"><div class="mb-1 flex justify-between text-xs text-slate-500"><span id="batchMessage">Preparando fila...</span><span id="batchPercent">0%</span></div><div class="h-2 overflow-hidden rounded-full bg-slate-100"><div id="progressBar" class="h-full rounded-full bg-blue-700 transition-all" style="width:0%"></div></div></div>
+        </section>
+
+        <section class="shadow-card rounded-xl border border-slate-200/80 bg-white p-5 sm:p-6">
+          <div class="mb-5 flex items-start justify-between gap-3"><div><h2 class="text-base font-bold text-slate-900">Cadastrar novo registro</h2><p class="mt-1 text-sm text-slate-500">Adicione uma pessoa diretamente à fila.</p></div><span class="grid h-9 w-9 place-items-center rounded-lg bg-blue-50 text-blue-800"><i data-lucide="user-plus" class="h-4 w-4"></i></span></div>
+          <form id="addForm" class="grid grid-cols-2 gap-3"><label class="col-span-2"><span class="mb-1 block text-xs font-medium text-slate-600">Nome completo *</span><input name="name" required placeholder="Ex.: Mariana Costa" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label><label><span class="mb-1 block text-xs font-medium text-slate-600">CPF *</span><input name="cpf" required placeholder="000.000.000-00" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label><label><span class="mb-1 block text-xs font-medium text-slate-600">Ordem / linha *</span><input name="line" required type="number" min="1" placeholder="Ex.: 251" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label><label class="col-span-2"><span class="mb-1 block text-xs font-medium text-slate-600">E-mail principal *</span><input name="email" required type="email" placeholder="nome@empresa.com.br" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label><label class="col-span-2"><span class="mb-1 block text-xs font-medium text-slate-600">E-mail secundário <span class="font-normal text-slate-400">(contingência)</span></span><input name="secondary" type="email" placeholder="alternativo@email.com" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label><label><span class="mb-1 block text-xs font-medium text-slate-600">WhatsApp</span><input name="phone" placeholder="5511999999999" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label><label><span class="mb-1 block text-xs font-medium text-slate-600">Caminho / link do PDF</span><input name="pdf" placeholder="https://.../arquivo.pdf" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label><button class="col-span-2 mt-1 inline-flex items-center justify-center gap-2 rounded-lg border border-blue-950 px-4 py-2.5 text-sm font-semibold text-blue-950 transition hover:bg-blue-50"><i data-lucide="plus" class="h-4 w-4"></i>Adicionar à fila</button></form>
+        </section>
+      </div>
+
+      <section class="shadow-card overflow-hidden rounded-xl border border-slate-200/80 bg-white">
+        <div class="flex flex-col gap-4 border-b border-slate-100 p-5 sm:flex-row sm:items-center sm:justify-between sm:px-6"><div><h2 class="text-base font-bold text-slate-900">Fila de contratos</h2><p class="mt-1 text-sm text-slate-500">Registros e status de assinatura da competência.</p></div><span id="visibleCount" class="w-fit rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">0 registros</span></div>
+        <div class="flex flex-col gap-3 border-b border-slate-100 px-5 py-4 sm:flex-row sm:px-6"><label class="relative flex-1"><i data-lucide="search" class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"></i><input id="searchInput" type="search" placeholder="Buscar por nome, CPF ou e-mail..." class="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label><select id="statusFilter" class="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-600 outline-none focus:border-blue-500"><option value="all">Todos os status</option><option value="Pendente">Pendente</option><option value="Criado/Baixado">Criado / Baixado</option><option value="Enviado">Enviado</option><option value="Assinado">Assinado</option><option value="Erro">Erro</option></select></div>
+        <div class="overflow-x-auto"><table class="w-full min-w-[920px] text-left"><thead class="bg-slate-50/80"><tr class="text-[11px] font-semibold uppercase tracking-wider text-slate-500"><th class="px-5 py-3.5 sm:px-6">Linha</th><th class="px-4 py-3.5">Nome & CPF</th><th class="px-4 py-3.5">E-mail (principal / secundário)</th><th class="px-4 py-3.5">Status</th><th class="px-4 py-3.5">Tentativas</th><th class="px-5 py-3.5 text-right sm:px-6">Ações</th></tr></thead><tbody id="contractRows" class="divide-y divide-slate-100"></tbody></table></div>
+        <div id="emptyState" class="hidden px-6 py-12 text-center"><span class="mx-auto grid h-12 w-12 place-items-center rounded-full bg-slate-100 text-slate-400"><i data-lucide="inbox" class="h-5 w-5"></i></span><p class="mt-3 text-sm font-semibold text-slate-700">Nenhum registro encontrado</p><p class="mt-1 text-xs text-slate-500">Altere os filtros ou cadastre um novo registro.</p></div>
+        <div class="flex flex-col gap-2 border-t border-slate-100 px-5 py-3 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6"><span id="tableFooter">Exibindo registros mockados para demonstração.</span><span class="inline-flex items-center gap-1.5"><i data-lucide="database" class="h-3.5 w-3.5"></i>Dados de demonstração · Turso pronto para integração via API</span></div>
+      </section>
+
+      <section id="errorPanel" class="mt-6 hidden overflow-hidden rounded-xl border border-rose-200 bg-white shadow-card"><div class="flex items-start gap-3 border-b border-rose-100 bg-rose-50/70 px-5 py-4 sm:px-6"><span class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-rose-100 text-rose-700"><i data-lucide="triangle-alert" class="h-4 w-4"></i></span><div class="min-w-0 flex-1"><div class="flex flex-wrap items-center gap-2"><h2 class="text-sm font-bold text-rose-950">Central de erros</h2><span class="rounded bg-rose-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-800" id="errorCode">NET_TIMEOUT</span></div><p class="mt-1 text-sm text-rose-800" id="errorReason"></p></div><button id="closeError" class="rounded p-1 text-rose-400 hover:bg-rose-100" aria-label="Fechar detalhe"><i data-lucide="x" class="h-4 w-4"></i></button></div><div class="grid gap-5 px-5 py-5 sm:grid-cols-2 sm:px-6"><div><p class="text-xs font-bold uppercase tracking-wide text-slate-500">Registro afetado</p><p id="errorPerson" class="mt-2 text-sm font-semibold text-slate-800"></p><p id="errorLine" class="mt-1 text-xs text-slate-500"></p></div><div><p class="text-xs font-bold uppercase tracking-wide text-slate-500">Como resolver</p><ol id="errorSteps" class="mt-2 list-inside list-decimal space-y-1 text-sm text-slate-600"></ol><button id="errorRetry" class="mt-4 inline-flex items-center gap-2 rounded-lg bg-rose-700 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-800"><i data-lucide="rotate-cw" class="h-3.5 w-3.5"></i>Corrigir e redisparar</button></div></div></section>
+      <footer class="py-7 text-center text-xs text-slate-400">Folha em Dia · Ambiente de demonstração · Integrações protegidas por API server-side</footer>
+    </main>
+  </div>
+
+  <div id="modal" class="modal-backdrop fixed inset-0 z-50 hidden items-center justify-center overflow-y-auto p-4" role="dialog" aria-modal="true"><div class="my-auto w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-2xl"><div class="flex items-center justify-between border-b border-slate-100 px-5 py-4"><div><h2 id="modalTitle" class="font-bold text-slate-900">Pré-visualização</h2><p id="modalSubtitle" class="mt-0.5 text-xs text-slate-500"></p></div><button id="modalClose" class="rounded-lg p-2 text-slate-400 hover:bg-slate-100" aria-label="Fechar modal"><i data-lucide="x" class="h-4 w-4"></i></button></div><div id="modalContent" class="max-h-[65vh] overflow-y-auto p-5"></div><div id="modalActions" class="flex justify-end gap-2 border-t border-slate-100 px-5 py-4"></div></div></div>
+  <div id="toastRegion" class="no-print fixed bottom-4 right-4 z-[60] flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2" aria-live="polite"></div>
+
+  <script type="text/plain" id="legacyPrototype">
+    // API boundary: a Vercel serverless endpoint should hold TURSO_DATABASE_URL and TURSO_AUTH_TOKEN.
+    // Never place Turso credentials in this browser bundle.
+    const api = {
+      baseUrl: "/api",
+      async request(path, options = {}) {
+        const response = await fetch(`${this.baseUrl}${path}`, { headers: { "Content-Type": "application/json", ...options.headers }, ...options });
+        if (!response.ok) {
+          let detail = "";
+          try { detail = (await response.json()).error || ""; } catch { detail = await response.text(); }
+          throw new Error(`API ${response.status}${detail ? `: ${detail}` : ""}`);
+        }
+        return response.status === 204 ? null : response.json();
+      },
+      list: () => api.request("/contratos"),
+      getControl: () => api.request("/controle"),
+      create: (record) => api.request("/contratos", { method: "POST", body: JSON.stringify(record) }),
+      update: (id, record) => api.request("/contratos", { method: "PUT", body: JSON.stringify({ id, ...record }) }),
+      remove: (id) => api.request(`/contratos?id=${encodeURIComponent(id)}`, { method: "DELETE" }),
+      reprocessErrors: () => api.request("/contratos", { method: "PUT", body: JSON.stringify({ action: "reprocessar_erros" }) }),
+      saveControl: (control) => api.request("/controle", { method: "POST", body: JSON.stringify(control) })
+    };
+
+    const mockRecords = [
+      { id:"r-1042", line:42, name:"Mariana Costa Almeida", cpf:"***.482.***-09", email:"mariana.almeida@empresa.com.br", secondary:"mariana.costa@gmail.com", phone:"5511987654321", status:"Enviado", attempts:1, pdf:"https://example.com/contracheque-mariana.pdf", error:null },
+      { id:"r-1043", line:43, name:"Rafael Mendes Oliveira", cpf:"***.716.***-42", email:"rafael.oliveira@empresa.com.br", secondary:"", phone:"5511976543210", status:"Assinado", attempts:1, pdf:"https://example.com/contracheque-rafael.pdf", error:null },
+      { id:"r-1044", line:44, name:"Camila Ferreira Santos", cpf:"***.093.***-81", email:"camila.ferreira@empresa.com.br", secondary:"camila.santos@gmail.com", phone:"5511965432109", status:"Erro", attempts:2, pdf:"https://example.com/contracheque-camila.pdf", error:{code:"BAD_EMAIL", reason:"O endereço de e-mail principal foi recusado pelo servidor de destino.", steps:["Confirme a grafia do e-mail com a colaboradora.","Atualize o e-mail principal ou utilize o endereço de contingência.","Salve a correção e redispare o registro."]} },
+      { id:"r-1045", line:45, name:"João Pedro Carvalho", cpf:"***.351.***-24", email:"joao.carvalho@empresa.com.br", secondary:"", phone:"5511954321098", status:"Pendente", attempts:0, pdf:"", error:null },
+      { id:"r-1046", line:46, name:"Beatriz Rodrigues Lima", cpf:"***.829.***-67", email:"beatriz.lima@empresa.com.br", secondary:"beatriz.rl@gmail.com", phone:"5511943210987", status:"Criado/Baixado", attempts:1, pdf:"https://example.com/contracheque-beatriz.pdf", error:null },
+      { id:"r-1047", line:47, name:"Lucas Martins Ribeiro", cpf:"***.144.***-30", email:"lucas.ribeiro@empresa.com.br", secondary:"", phone:"5511932109876", status:"Erro", attempts:3, pdf:"https://example.com/contracheque-lucas.pdf", error:{code:"NET_TIMEOUT", reason:"A conexão expirou antes da confirmação de envio à Clicksign.", steps:["Verifique a conexão e o status do serviço Clicksign.","Confirme que o documento PDF está acessível.","Redispare o registro; uma tentativa anterior pode não ter sido concluída."]} },
+      { id:"r-1048", line:48, name:"Ana Clara Barros Souza", cpf:"***.607.***-15", email:"ana.souza@empresa.com.br", secondary:"ana.barros@gmail.com", phone:"5511921098765", status:"Enviado", attempts:1, pdf:"https://example.com/contracheque-ana.pdf", error:null },
+      { id:"r-1049", line:49, name:"Pedro Henrique Nascimento", cpf:"***.535.***-78", email:"pedro.nascimento@empresa.com.br", secondary:"", phone:"5511910987654", status:"Pendente", attempts:0, pdf:"", error:null },
+      { id:"r-1050", line:50, name:"Isabela Monteiro Dias", cpf:"***.268.***-53", email:"isabela.dias@empresa.com.br", secondary:"isabela.monteiro@gmail.com", phone:"5511909876543", status:"Assinado", attempts:1, pdf:"https://example.com/contracheque-isabela.pdf", error:null },
+      { id:"r-1051", line:51, name:"Bruno Azevedo Campos", cpf:"***.914.***-06", email:"bruno.campos@empresa.com.br", secondary:"", phone:"5511998877665", status:"Erro", attempts:1, pdf:"https://example.com/contracheque-bruno.pdf", error:{code:"ENVELOPE_FAIL", reason:"Não foi possível criar o envelope de assinatura: documento inválido ou incompleto.", steps:["Abra e valide o PDF antes do envio.","Confirme que o arquivo não está protegido por senha e possui páginas.","Atualize o link do documento e redispare."]} },
+      { id:"r-1052", line:52, name:"Letícia Fernandes Rocha", cpf:"***.731.***-92", email:"leticia.rocha@empresa.com.br", secondary:"leticia.fernandes@gmail.com", phone:"5511987650012", status:"Pendente", attempts:0, pdf:"", error:null }
+    ];
+    const records = [];
+    let usingMockFallback = false;
+    const statusStyles = { "Pendente":"bg-amber-50 text-amber-700 ring-amber-600/15", "Criado/Baixado":"bg-violet-50 text-violet-700 ring-violet-600/15", "Enviado":"bg-blue-50 text-blue-700 ring-blue-600/15", "Assinado":"bg-emerald-50 text-emerald-700 ring-emerald-600/15", "Erro":"bg-rose-50 text-rose-700 ring-rose-600/15" };
+    let selectedError = null;
+    let robotState = "paused";
+    const $ = (selector) => document.querySelector(selector);
+    const escapeHtml = (value = "") => String(value).replace(/[&<>"']/g, (char) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
+    const initials = (name) => name.split(/\s+/).slice(0,2).map(part => part[0]).join("").toUpperCase();
+
+    function render() {
+      const query = $("#searchInput").value.trim().toLocaleLowerCase("pt-BR");
+      const filter = $("#statusFilter").value;
+      const filtered = records.filter(record => (filter === "all" || record.status === filter) && (!query || [record.name,record.cpf,record.email,record.secondary].join(" ").toLocaleLowerCase("pt-BR").includes(query)));
+      $("#contractRows").innerHTML = filtered.map(record => `<tr class="transition hover:bg-slate-50/70"><td class="whitespace-nowrap px-5 py-4 text-xs font-semibold text-slate-500 sm:px-6">#${escapeHtml(record.line)}</td><td class="px-4 py-4"><div class="flex items-center gap-3"><span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-slate-100 text-[10px] font-bold text-slate-600">${escapeHtml(initials(record.name))}</span><span class="min-w-0"><span class="block whitespace-nowrap text-sm font-semibold text-slate-800">${escapeHtml(record.name)}</span><span class="mt-0.5 block text-xs text-slate-400">${escapeHtml(record.cpf)}</span></span></div></td><td class="px-4 py-4"><span class="block max-w-[230px] truncate text-xs font-medium text-slate-700" title="${escapeHtml(record.email)}">${escapeHtml(record.email)}</span><span class="mt-1 block max-w-[230px] truncate text-xs text-slate-400" title="${escapeHtml(record.secondary || "Sem e-mail secundário")}">${escapeHtml(record.secondary || "Sem contingência")}</span></td><td class="px-4 py-4"><button data-error="${escapeHtml(record.id)}" class="rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${statusStyles[record.status]} ${record.status === "Erro" ? "hover:ring-rose-400" : "cursor-default"}">${escapeHtml(record.status)}</button></td><td class="px-4 py-4 text-sm text-slate-600">${record.attempts}<span class="text-xs text-slate-400"> / 3</span></td><td class="px-5 py-4 sm:px-6"><div class="flex items-center justify-end gap-1"><button data-action="print" data-id="${escapeHtml(record.id)}" title="Imprimir / visualizar PDF" aria-label="Imprimir ${escapeHtml(record.name)}" class="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><i data-lucide="printer" class="h-4 w-4"></i></button><button data-action="whatsapp" data-id="${escapeHtml(record.id)}" title="Abrir WhatsApp" aria-label="WhatsApp para ${escapeHtml(record.name)}" class="rounded-md p-2 text-emerald-600 hover:bg-emerald-50"><i data-lucide="message-circle" class="h-4 w-4"></i></button><button data-action="edit" data-id="${escapeHtml(record.id)}" title="Editar registro" aria-label="Editar ${escapeHtml(record.name)}" class="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-blue-800"><i data-lucide="pencil" class="h-4 w-4"></i></button>${["Erro","Pendente"].includes(record.status) ? `<button data-action="retry" data-id="${escapeHtml(record.id)}" title="Redisparar" aria-label="Redisparar ${escapeHtml(record.name)}" class="rounded-md p-2 text-blue-700 hover:bg-blue-50"><i data-lucide="rotate-cw" class="h-4 w-4"></i></button>` : ""}<button data-action="delete" data-id="${escapeHtml(record.id)}" title="Excluir" aria-label="Excluir ${escapeHtml(record.name)}" class="rounded-md p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-700"><i data-lucide="trash-2" class="h-4 w-4"></i></button></div></td></tr>`).join("");
+      $("#emptyState").classList.toggle("hidden", filtered.length > 0);
+      $("#visibleCount").textContent = `${filtered.length} ${filtered.length === 1 ? "registro" : "registros"}`;
+      $("#pendingCount").textContent = records.filter(r => r.status === "Pendente").length;
+      $("#sentCount").textContent = records.filter(r => r.status === "Enviado").length;
+      $("#signedCount").textContent = records.filter(r => r.status === "Assinado").length;
+      $("#errorCount").textContent = records.filter(r => r.status === "Erro").length;
+      $("#totalCount").textContent = records.length.toLocaleString("pt-BR");
+      $("#tableFooter").textContent = usingMockFallback ? "Fallback local: alterações não serão persistidas no banco." : "Dados carregados do banco Turso.";
+      $("#errorPanel").classList.toggle("hidden", !selectedError || selectedError.status !== "Erro");
+      if (selectedError && selectedError.status === "Erro") showErrorDetails(selectedError);
+      lucide.createIcons();
+    }
+    function showErrorDetails(record) {
+      const error = record.error || { code:"DISPATCH_FAIL", reason:"Falha no disparo do contrato.", steps:["Revise os dados do registro.","Confira a conectividade e redispare o item."] };
+      $("#errorCode").textContent = error.code;
+      $("#errorReason").textContent = error.reason;
+      $("#errorPerson").textContent = record.name;
+      $("#errorLine").textContent = `Linha ${record.line} · ${record.cpf}`;
+      $("#errorSteps").innerHTML = error.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("");
+    }
+    function toast(message, type = "info") {
+      const item = document.createElement("div");
+      const color = type === "error" ? "border-rose-200 text-rose-800" : type === "success" ? "border-emerald-200 text-emerald-800" : "border-slate-200 text-slate-700";
+      item.className = `toast flex items-center gap-3 rounded-xl border bg-white p-3.5 text-sm shadow-lg ${color}`;
+      item.innerHTML = `<i data-lucide="${type === "error" ? "circle-alert" : type === "success" ? "circle-check" : "info"}" class="h-4 w-4 shrink-0"></i><span>${escapeHtml(message)}</span>`;
+      $("#toastRegion").append(item); lucide.createIcons(); setTimeout(() => item.remove(), 4200);
+    }
+    function openModal(title, subtitle, content, actions) {
+      $("#modalTitle").textContent = title; $("#modalSubtitle").textContent = subtitle || ""; $("#modalContent").innerHTML = content; $("#modalActions").innerHTML = actions || ""; $("#modal").classList.remove("hidden"); $("#modal").classList.add("flex"); lucide.createIcons();
+    }
+    function closeModal() { $("#modal").classList.add("hidden"); $("#modal").classList.remove("flex"); }
+    const field = (label, name, value, type = "text", required = false) => `<label class="block"><span class="mb-1 block text-xs font-medium text-slate-600">${label}${required ? " *" : ""}</span><input name="${name}" type="${type}" value="${escapeHtml(value || "")}" ${required ? "required" : ""} class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label>`;
+
+    const statusFromApi = (status) => ({ PENDENTE:"Pendente", "CRIADO/BAIXADO":"Criado/Baixado", ENVIADO:"Enviado", ASSINADO:"Assinado", ERRO:"Erro" }[String(status || "PENDENTE").toUpperCase()] || "Pendente");
+    const recordFromApi = (row) => ({ id:Number(row.id), line:Number(row.ordem_linha || 0), name:row.nome || "", cpf:row.cpf || "", email:row.email || "", secondary:row.email_secundario || "", phone:row.whatsapp || "", pdf:row.caminho_ou_url_pdf || "", status:statusFromApi(row.status), attempts:Number(row.tentativas || 0), error:row.ultimo_erro ? { code:row.ultimo_erro, reason:row.ultimo_erro, steps:[row.instrucao_resolucao || "Revise os dados do contrato e tente novamente."] } : null });
+    const recordToApi = (record) => ({ nome:record.name, cpf:record.cpf, email:record.email, email_secundario:record.secondary || null, whatsapp:record.phone || null, caminho_ou_url_pdf:record.pdf || null, ordem_linha:Number(record.line) || null });
+    async function loadBackend() {
+      try {
+        const [rows, control] = await Promise.all([api.list(), api.getControl()]);
+        records.splice(0, records.length, ...rows.map(recordFromApi));
+        usingMockFallback = false;
+        robotState = Number(control.ativo) === 1 ? "active" : "paused";
+        $("#stopLine").value = control.parar_na_linha || "";
+        const mode = control.modo_erro === "PARAR" ? "stop" : "continue";
+        document.querySelector(`input[name="failureMode"][value="${mode}"]`).checked = true;
+        updateRobotIndicator();
+        render();
+      } catch (error) {
+        records.splice(0, records.length, ...mockRecords.map((record) => ({ ...record, error:record.error ? { ...record.error, steps:[...record.error.steps] } : null })));
+        usingMockFallback = true;
+        updateRobotIndicator();
+        render();
+        toast(`Backend indisponível; exibindo dados mock. ${error.message}`, "error");
+      }
+    }
+    async function persist(action, fallbackMessage = "Falha ao salvar no backend.") {
+      try { await action(); return true; }
+      catch (error) { toast(`${fallbackMessage} ${error.message}`, "error"); return false; }
+    }
+
+    $("#searchInput").addEventListener("input", render);
+    $("#statusFilter").addEventListener("change", render);
+    $("#contractRows").addEventListener("click", async (event) => {
+      const errorButton = event.target.closest("[data-error]");
+      if (errorButton) { const record = records.find(r => r.id === errorButton.dataset.error); selectedError = record; render(); $("#errorPanel").scrollIntoView({ behavior:"smooth", block:"center" }); return; }
+      const button = event.target.closest("[data-action]"); if (!button) return;
+      const record = records.find(r => r.id === button.dataset.id); if (!record) return;
+      switch (button.dataset.action) {
+        case "print":
+          if (!record.pdf) { toast("Este registro ainda não possui um PDF associado.", "error"); break; }
+          openModal("Pré-visualização do contracheque", `${record.name} · Linha ${record.line}`, `<div class="rounded-xl border border-slate-200 bg-slate-50 p-8 text-center"><i data-lucide="file-text" class="mx-auto h-12 w-12 text-blue-800"></i><p class="mt-4 font-semibold text-slate-800">Contracheque · Dezembro 2026</p><p class="mt-1 text-xs text-slate-500">${escapeHtml(record.name)} · ${escapeHtml(record.cpf)}</p><p class="mt-4 break-all text-xs text-slate-400">${escapeHtml(record.pdf)}</p><p class="mt-3 text-[11px] text-slate-400">Visualização demonstrativa. O PDF será aberto em uma nova guia.</p></div>`, `<button data-modal-close class="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600">Fechar</button><a target="_blank" rel="noopener noreferrer" href="${escapeHtml(record.pdf)}" class="rounded-lg bg-blue-950 px-4 py-2 text-sm font-semibold text-white">Abrir PDF</a><button data-print class="rounded-lg bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-700">Imprimir</button>`); break;
+        case "whatsapp": {
+          const digits = (record.phone || "").replace(/\D/g, ""); if (!digits) { toast("Cadastre um WhatsApp para este registro.", "error"); break; }
+          const message = `Olá, ${record.name.split(" ")[0]}! Seu contracheque de dezembro/2026 foi enviado para assinatura digital via Clicksign. Confira seu e-mail (inclusive a caixa de spam) para concluir a assinatura.`;
+          window.open(`https://wa.me/${digits}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer"); break;
+        }
+        case "edit":
+          openModal("Editar registro", `Linha ${record.line} · ${record.name}`, `<form id="editForm" class="grid grid-cols-2 gap-3">${field("Nome completo","name",record.name,"text",true)}${field("CPF","cpf",record.cpf,"text",true)}<div class="col-span-2">${field("E-mail principal","email",record.email,"email",true)}</div><div class="col-span-2">${field("E-mail secundário","secondary",record.secondary,"email")}</div>${field("WhatsApp","phone",record.phone)}${field("Caminho / link do PDF","pdf",record.pdf)}<input type="hidden" name="id" value="${escapeHtml(record.id)}"></form>`, `<button data-modal-close class="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600">Cancelar</button><button id="saveEdit" class="rounded-lg bg-blue-950 px-4 py-2 text-sm font-semibold text-white">Salvar alterações</button>`); break;
+        case "retry": await retryRecord(record); break;
+        case "delete":
+          openModal("Excluir registro?", "Esta ação remove o registro da fila de demonstração.", `<div class="rounded-lg bg-rose-50 p-4 text-sm text-rose-800">${escapeHtml(record.name)} · Linha ${record.line}<p class="mt-1 text-xs text-rose-600">A exclusão não pode ser desfeita.</p></div>`, `<button data-modal-close class="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600">Cancelar</button><button id="confirmDelete" data-id="${escapeHtml(record.id)}" class="rounded-lg bg-rose-700 px-4 py-2 text-sm font-semibold text-white">Excluir registro</button>`); break;
+      }
+    });
+
+    async function retryRecord(record) {
+      if (!usingMockFallback && !await persist(() => api.update(record.id, { status:"PENDENTE", tentativas:record.attempts + 1 }))) return;
+      record.attempts += 1; record.error = null;
+      if (!usingMockFallback || (record.pdf && record.email.includes("@"))) { record.status = "Pendente"; selectedError = null; toast(`${record.name}: voltou à fila pendente.`, "success"); }
+      else { record.status = "Erro"; record.error = { code:"ENVELOPE_FAIL", reason:"Não foi possível criar o envelope: verifique o e-mail e o PDF associado.", steps:["Confirme o endereço de e-mail.","Associe um PDF válido ao registro.","Salve os ajustes e tente novamente."] }; selectedError = record; toast("O registro ainda precisa de um e-mail válido e PDF.", "error"); }
+      render();
+    }
+    $("#modal").addEventListener("click", async (event) => {
+      if (event.target === $("#modal") || event.target.closest("[data-modal-close]")) { closeModal(); return; }
+      if (event.target.closest("[data-print]")) { window.print(); return; }
+      if (event.target.closest("#saveEdit")) {
+        const form = $("#editForm"); if (!form.reportValidity()) return;
+        const values = Object.fromEntries(new FormData(form)); const record = records.find(r => String(r.id) === values.id);
+        const updated = { name:values.name, cpf:values.cpf, email:values.email, secondary:values.secondary, phone:values.phone, pdf:values.pdf };
+        if (!usingMockFallback && !await persist(() => api.update(record.id, recordToApi({ ...record, ...updated })), "Não foi possível atualizar o registro.")) return;
+        Object.assign(record, updated);
+        closeModal(); render(); toast("Registro atualizado na fila de demonstração.", "success"); return;
+      }
+      if (event.target.closest("#confirmDelete")) {
+        const id = event.target.closest("#confirmDelete").dataset.id; const record = records.find(r => String(r.id) === id);
+        if (!usingMockFallback && !await persist(() => api.remove(record.id), "Não foi possível excluir o registro.")) return;
+        const index = records.findIndex(r => String(r.id) === id); if (index >= 0) records.splice(index, 1); if (selectedError?.id === record.id) selectedError = null;
+        closeModal(); render(); toast("Registro removido da fila de demonstração.", "success");
+      }
+    });
+    $("#modalClose").addEventListener("click", closeModal);
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeModal(); });
+    $("#closeError").addEventListener("click", () => { selectedError = null; render(); });
+    $("#errorRetry").addEventListener("click", () => { if (selectedError) retryRecord(selectedError); });
+
+    $("#addForm").addEventListener("submit", async (event) => {
+      event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget));
+      const record = { id:`local-${Date.now()}-${Math.random()}`, line:Number(values.line), name:values.name.trim(), cpf:values.cpf.trim(), email:values.email.trim(), secondary:values.secondary.trim(), phone:values.phone.trim(), status:"Pendente", attempts:0, pdf:values.pdf.trim(), error:null };
+      if (!usingMockFallback) {
+        if (!await persist(() => api.create(recordToApi(record)), "Não foi possível adicionar o registro.")) return;
+        await loadBackend(); event.currentTarget.reset(); toast("Registro salvo no banco Turso.", "success"); return;
+      }
+      records.unshift(record); event.currentTarget.reset(); render(); toast("Registro adicionado à fila de demonstração.", "success");
+    });
+
+    $("#importOpen").addEventListener("click", () => openModal("Importar planilha principal", "Selecione um arquivo .xlsx ou .csv para pré-visualizar.", `<label class="flex cursor-pointer flex-col items-center rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-5 py-8 text-center transition hover:border-blue-300 hover:bg-blue-50/40"><i data-lucide="upload-cloud" class="h-8 w-8 text-blue-800"></i><span class="mt-3 text-sm font-semibold text-slate-800">Clique para selecionar uma planilha</span><span class="mt-1 text-xs text-slate-500">Formatos aceitos: .xlsx, .xls, .csv</span><input id="fileInput" type="file" accept=".xlsx,.xls,.csv" class="sr-only"></label><p class="mt-4 text-xs text-slate-500">Colunas esperadas: Nome, CPF, E-mail, E-mail Secundário, WhatsApp, Linha e PDF.</p><div id="importPreview" class="mt-4 hidden"></div>`, `<button data-modal-close class="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600">Cancelar</button><button id="importConfirm" disabled class="rounded-lg bg-blue-950 px-4 py-2 text-sm font-semibold text-white opacity-50">Adicionar à fila</button>`));
+    let importRows = [];
+    $("#modal").addEventListener("change", async (event) => {
+      if (event.target.id !== "fileInput") return;
+      const file = event.target.files?.[0]; if (!file) return;
+      try {
+        const buffer = await file.arrayBuffer(); const workbook = XLSX.read(buffer, {type:"array"}); const sheet = workbook.Sheets[workbook.SheetNames[0]]; const rows = XLSX.utils.sheet_to_json(sheet, {defval:""});
+        importRows = rows.map((row, index) => { const normalized = Object.fromEntries(Object.entries(row).map(([key,value]) => [String(key).trim().toLocaleLowerCase("pt-BR"), value])); const pick = (...keys) => { const key = keys.find(item => normalized[item] !== undefined); return key ? String(normalized[key]).trim() : ""; }; return { id:`import-${Date.now()}-${index}`, line:Number(pick("linha","ordem","line") || records.length + index + 1), name:pick("nome","nome completo","name"), cpf:pick("cpf"), email:pick("e-mail","email","e-mail principal","email principal"), secondary:pick("e-mail secundário","email secundario","email secundário"), phone:pick("whatsapp","telefone","phone"), pdf:pick("pdf","caminho/link do pdf","link pdf"), status:"Pendente", attempts:0, error:null }; }).filter(row => row.name || row.email);
+        const preview = $("#importPreview"); preview.classList.remove("hidden"); preview.innerHTML = `<p class="mb-2 text-xs font-semibold text-slate-700">${importRows.length} registro(s) encontrado(s) em ${escapeHtml(file.name)}</p><div class="overflow-x-auto rounded-lg border border-slate-200"><table class="w-full min-w-[400px] text-left text-xs"><thead class="bg-white text-slate-500"><tr><th class="p-2">Linha</th><th class="p-2">Nome</th><th class="p-2">E-mail</th></tr></thead><tbody class="divide-y divide-slate-100">${importRows.slice(0,5).map(row => `<tr><td class="p-2">${escapeHtml(row.line)}</td><td class="p-2">${escapeHtml(row.name || "Sem nome")}</td><td class="p-2">${escapeHtml(row.email)}</td></tr>`).join("")}</tbody></table></div>${importRows.length > 5 ? `<p class="mt-2 text-[11px] text-slate-400">Mais ${importRows.length - 5} linha(s) não exibidas na prévia.</p>` : ""}`;
+        const confirm = $("#importConfirm"); confirm.disabled = importRows.length === 0; confirm.classList.toggle("opacity-50", !importRows.length);
+      } catch (error) { toast(`Não foi possível ler a planilha: ${error.message}`, "error"); }
+    });
+    $("#modal").addEventListener("click", async (event) => {
+      if (!event.target.closest("#importConfirm") || !importRows.length) return;
+      const added = importRows.length;
+      if (!usingMockFallback) {
+        if (!await persist(() => api.create(importRows.map(recordToApi)), "Não foi possível importar a planilha.")) return;
+        importRows = []; closeModal(); await loadBackend(); toast(`${added} registro(s) importado(s) no banco Turso.`, "success"); return;
+      }
+      records.unshift(...importRows); importRows = []; closeModal(); render(); toast(`${added} registro(s) importado(s) para a fila mock.`, "success");
+    });
+
+    function updateRobotIndicator() {
+      const status = $("#robotStatus"); status.className = `flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold ${robotState === "active" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-700"}`;
+      status.innerHTML = `<span class="h-2 w-2 rounded-full ${robotState === "active" ? "bg-emerald-500" : "bg-amber-500"}"></span><span>Robô Local: ${robotState === "active" ? "ATIVO (Segundo Plano)" : "PAUSADO"}${usingMockFallback ? " · MOCK" : ""}</span>`;
+    }
+    $("#robotToggle").addEventListener("click", async () => {
+      const nextState = robotState === "active" ? "paused" : "active";
+      if (!usingMockFallback && !await persist(() => api.saveControl({ ativo:nextState === "active" ? 1 : 0, parar_na_linha:$("#stopLine").value ? Number($("#stopLine").value) : null, modo_erro:document.querySelector('input[name="failureMode"]:checked').value === "stop" ? "PARAR" : "CONTINUAR" }), "Não foi possível atualizar o estado do robô.")) return;
+      robotState = nextState;
+      updateRobotIndicator();
+      toast(robotState === "active" ? "Robô local ativado." : "Robô local pausado.", robotState === "active" ? "success" : "info");
+    });
+    $("#pauseBatch").addEventListener("click", async () => {
+      if (robotState === "active") await $("#robotToggle").click();
+      $("#batchMessage").textContent = "Execução pausada pelo operador.";
+    });
+    $("#startBatch").addEventListener("click", async () => {
+      const upperLine = Number($("#stopLine").value || Infinity); const batch = records.filter(r => r.status === "Pendente" && r.line <= upperLine);
+      if (!batch.length) { toast("Não há registros pendentes até a linha selecionada."); return; }
+      if (!usingMockFallback && !await persist(() => api.saveControl({ ativo:1, parar_na_linha:Number.isFinite(upperLine) ? upperLine : null, modo_erro:($("#stopOnError").checked || document.querySelector('input[name="failureMode"]:checked').value === "stop") ? "PARAR" : "CONTINUAR" }), "Não foi possível iniciar o lote.")) return;
+      robotState = "active"; updateRobotIndicator();
+      const progress = $("#batchProgress"); progress.classList.remove("hidden"); $("#startBatch").disabled = true;
+      let index = 0; const stopOnError = $("#stopOnError").checked || document.querySelector('input[name="failureMode"]:checked').value === "stop";
+      const tick = async () => {
+        if (robotState === "paused") { $("#batchMessage").textContent = "Execução pausada pelo operador."; $("#startBatch").disabled = false; return; }
+        if (index >= batch.length) { $("#batchMessage").textContent = `Lote concluído · ${batch.length} registro(s) processado(s).`; $("#startBatch").disabled = false; toast("Lote de demonstração concluído.", "success"); return; }
+        const record = batch[index++]; record.attempts += 1;
+        if (!record.pdf || !record.email.includes("@")) { record.status = "Erro"; record.error = {code:!record.email.includes("@") ? "BAD_EMAIL" : "ENVELOPE_FAIL", reason:!record.email.includes("@") ? "Endereço de e-mail ausente ou inválido." : "PDF não associado ao registro.", steps:["Revise os dados cadastrais.","Informe um e-mail e PDF válidos.","Redispare após a correção."]}; selectedError = record; }
+        else record.status = "Enviado";
+        record.attempts += 1;
+        if (!usingMockFallback && !await persist(() => api.update(record.id, { status:record.status.toUpperCase(), tentativas:record.attempts }), "Falha ao atualizar o status da fila.")) { $("#startBatch").disabled = false; return; }
+        const percent = Math.round(index / batch.length * 100); $("#batchPercent").textContent = `${percent}%`; $("#progressBar").style.width = `${percent}%`; $("#batchMessage").textContent = `Processando linha ${record.line} · ${record.name}`; render();
+        if (record.status === "Erro" && stopOnError) { $("#batchMessage").textContent = `Parado no primeiro erro · Linha ${record.line}`; $("#startBatch").disabled = false; return; }
+        setTimeout(tick, 700);
+      }; tick();
+    });
+    $("#retryAll").addEventListener("click", async () => {
+      const failed = records.filter(record => record.status === "Erro"); if (!failed.length) { toast("Não há registros com erro para reprocessar."); return; }
+      if (!usingMockFallback && !await persist(() => api.reprocessErrors(), "Não foi possível reprocessar os erros.")) return;
+      failed.forEach(record => { record.status = "Pendente"; record.error = null; }); selectedError = null; render(); toast(`${failed.length} registro(s) com erro retornaram à fila pendente.`, "success");
+    });
+    loadBackend();
+  </script>
+  <script>
+    const appApi = {
+      async request(path, options = {}) {
+        const response = await fetch(`/api${path}`, { headers:{ "Content-Type":"application/json", ...options.headers }, ...options });
+        if (!response.ok) {
+          const result = await response.json().catch(() => ({}));
+          throw new Error(result.error || `HTTP ${response.status}`);
+        }
+        return response.status === 204 ? null : response.json();
+      },
+      competencies:() => appApi.request("/competencias"),
+      prebendas:(id) => appApi.request(`/prebendas${id ? `?competencia_id=${encodeURIComponent(id)}` : ""}`),
+      missionarios:(busca, limit, offset) => appApi.request(`/missionarios?busca=${encodeURIComponent(busca)}&limit=${limit}&offset=${offset}`),
+      missions:() => appApi.request("/missoes"),
+      createCompetency:(body) => appApi.request("/competencias", { method:"POST", body:JSON.stringify(body) }),
+      updateCompetency:(id, body) => appApi.request("/competencias", { method:"PUT", body:JSON.stringify({ id, ...body }) }),
+      importPrebendas:(body) => appApi.request("/prebendas", { method:"POST", body:JSON.stringify(body) }),
+      updatePrebenda:(id, body) => appApi.request("/prebendas", { method:"PUT", body:JSON.stringify({ id, ...body }) }),
+      deletePrebenda:(id, competenciaId) => appApi.request(`/prebendas?id=${encodeURIComponent(id)}&competencia_id=${encodeURIComponent(competenciaId)}`, { method:"DELETE" }),
+      createMissionario:(body) => appApi.request("/missionarios", { method:"POST", body:JSON.stringify(body) }),
+      updateMissionario:(id, body) => appApi.request("/missionarios", { method:"PUT", body:JSON.stringify({ id, ...body }) }),
+      control:() => appApi.request("/controle"),
+      saveControl:(body) => appApi.request("/controle", { method:"POST", body:JSON.stringify(body) }),
+      synchronize:(body) => appApi.request("/sincronizar", { method:"POST", body:JSON.stringify(body) }),
+    };
+    const appState = { competencies:[], selectedId:null, items:[], counts:{}, missions:[], people:[], peopleTotal:0, peopleOffset:0, peopleQuery:"", tab:"operation", status:"all" };
+    const app$ = (selector) => document.querySelector(selector);
+    const appEsc = (value = "") => String(value ?? "").replace(/[&<>"']/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[character]));
+    const appNorm = (value) => String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR").replace(/[^a-z0-9]+/g, " ").trim();
+    const appStatus = { PENDENTE:"Pendente", "CRIADO/BAIXADO":"Criado / baixado", ENVIADO:"Aguardando assinatura", AGUARDANDO_ASSINATURA:"Aguardando assinatura", ASSINADO:"Assinado", RECUSADO:"Recusado", CANCELADO:"Cancelado", ERRO:"Erro" };
+    const statusPills = { PENDENTE:"bg-amber-50 text-amber-800", "CRIADO/BAIXADO":"bg-violet-50 text-violet-800", ENVIADO:"bg-blue-50 text-blue-800", AGUARDANDO_ASSINATURA:"bg-blue-50 text-blue-800", ASSINADO:"bg-emerald-50 text-emerald-800", RECUSADO:"bg-rose-100 text-rose-900", CANCELADO:"bg-slate-100 text-slate-600", ERRO:"bg-rose-50 text-rose-800" };
+    const fieldHtml = (label, name, value = "", type = "text", required = false) => `<label class="block"><span class="mb-1.5 block text-xs font-semibold text-slate-600">${label}${required ? " *" : ""}</span><input name="${name}" type="${type}" value="${appEsc(value)}" ${required ? "required" : ""} class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"></label>`;
+
+    function notify(message, kind = "info") {
+      const region = app$("#toastRegion");
+      const toast = document.createElement("div");
+      const tone = kind === "error" ? "border-rose-200 text-rose-800" : kind === "success" ? "border-emerald-200 text-emerald-800" : "border-slate-200 text-slate-700";
+      toast.className = `flex items-center gap-3 rounded-xl border bg-white p-3.5 text-sm shadow-lg ${tone}`;
+      toast.textContent = message;
+      region.append(toast);
+      setTimeout(() => toast.remove(), 4500);
+    }
+    function modal(title, subtitle, content, actions) {
+      app$("#modalTitle").textContent = title;
+      app$("#modalSubtitle").textContent = subtitle || "";
+      app$("#modalContent").innerHTML = content;
+      app$("#modalActions").innerHTML = actions;
+      app$("#modal").classList.remove("hidden"); app$("#modal").classList.add("flex");
+      window.lucide?.createIcons();
+    }
+    function closeModal() { app$("#modal").classList.add("hidden"); app$("#modal").classList.remove("flex"); }
+    async function guarded(operation, successMessage) {
+      try { const result = await operation(); if (successMessage) notify(successMessage, "success"); return result; }
+      catch (error) { notify(error.message || "Falha na requisição local.", "error"); return null; }
+    }
+
+    const main = app$("#inicio");
+    main.innerHTML = `<section id="operationPage">
+      <div class="mb-6 flex flex-col justify-between gap-4 lg:flex-row lg:items-end"><div><p class="mb-1 text-xs font-semibold uppercase tracking-[.16em] text-blue-700">Folha pastoral</p><h1 class="text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">Gestão de Prebendas</h1><p class="mt-2 text-sm text-slate-500">Operação mensal, recibos e cadastro em um só lugar.</p></div><div class="flex flex-wrap gap-2"><select id="competencySelect" class="min-w-44 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700"><option value="">Carregando competências...</option></select><button id="competencyConfig" class="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"><i data-lucide="settings-2" class="h-4 w-4"></i>Configurar mês</button><button id="importOpen" class="inline-flex items-center gap-2 rounded-lg bg-blue-950 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-900"><i data-lucide="upload" class="h-4 w-4"></i>Importar planilha</button><button id="generatePdfs" class="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-4 py-2.5 text-sm font-semibold text-blue-950 hover:bg-blue-50"><i data-lucide="file-down" class="h-4 w-4"></i>Gerar PDFs da Competência</button></div></div>
+      <section class="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5" aria-label="Resumo da competência"><div class="rounded-xl border border-slate-200 bg-white p-4 shadow-card"><p class="text-xs font-medium text-slate-500">Total da competência</p><b id="totalCount" class="mt-3 block text-2xl text-slate-950">0</b></div><div class="rounded-xl border border-slate-200 bg-white p-4 shadow-card"><p class="text-xs font-medium text-slate-500">Pendentes</p><b id="pendingCount" class="mt-3 block text-2xl text-amber-700">0</b></div><div class="rounded-xl border border-slate-200 bg-white p-4 shadow-card"><p class="text-xs font-medium text-slate-500">Aguardando assinatura</p><b id="sentCount" class="mt-3 block text-2xl text-blue-700">0</b></div><div class="rounded-xl border border-slate-200 bg-white p-4 shadow-card"><p class="text-xs font-medium text-slate-500">Assinados</p><b id="signedCount" class="mt-3 block text-2xl text-emerald-700">0</b></div><div class="col-span-2 rounded-xl border border-rose-200 bg-white p-4 shadow-card sm:col-span-1"><p class="text-xs font-medium text-slate-500">Com erro</p><b id="errorCount" class="mt-3 block text-2xl text-rose-700">0</b></div></section>
+      <section class="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-card sm:p-6"><div class="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center"><div><h2 class="font-bold text-slate-900">Controle de execução</h2><p class="mt-1 text-sm text-slate-500">Defina limite e comportamento para esta competência.</p></div><button id="robotToggleLocal" class="rounded-full border px-3 py-1.5 text-xs font-semibold">Robô pausado</button></div><div class="grid gap-4 md:grid-cols-[220px_1fr_auto]"><label><span class="mb-1.5 block text-xs font-semibold text-slate-600">Parar até a linha</span><input id="stopLine" type="number" min="1" class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"></label><fieldset><legend class="mb-1.5 text-xs font-semibold text-slate-600">Em caso de falha</legend><div class="flex flex-wrap gap-3"><label class="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name="failureMode" value="CONTINUAR" checked class="accent-blue-900">Continuar a fila</label><label class="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name="failureMode" value="PARAR" class="accent-blue-900">Parar imediatamente</label></div></fieldset><div class="flex flex-wrap gap-2 md:items-end"><button id="startBatch" class="rounded-lg bg-blue-950 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-900">▶ Iniciar disparos</button><button id="pauseBatch" class="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">⏸ Pausar</button><button id="retryAll" class="rounded-lg border border-rose-200 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50">Reprocessar erros</button><button id="syncSignatures" class="rounded-lg border border-blue-200 px-4 py-2.5 text-sm font-semibold text-blue-800 hover:bg-blue-50">Sincronizar Assinaturas</button></div></div><label class="mt-4 inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600"><input id="visibleMode" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-blue-900 focus:ring-blue-700">Abrir Chrome visível</label><p id="batchMessage" class="mt-3 text-xs text-slate-400">Mantenha o agente local ativo no terminal: <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">python worker.py</code></p></section>
+      <section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card"><div class="flex flex-col justify-between gap-3 border-b border-slate-100 p-5 sm:flex-row sm:items-center sm:px-6"><div><h2 class="font-bold text-slate-900">Fila de recibos</h2><p id="queueSubtitle" class="mt-1 text-sm text-slate-500">Selecione ou crie uma competência.</p></div><span id="visibleCount" class="w-fit rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">0 itens</span></div><div class="flex flex-col gap-3 border-b border-slate-100 px-5 py-4 sm:flex-row sm:px-6"><input id="queueSearch" type="search" placeholder="Buscar nome, CPF ou e-mail..." class="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500"><select id="queueStatus" class="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm"><option value="all">Todos os status</option><option value="PENDENTE">Pendente</option><option value="CRIADO/BAIXADO">Criado / baixado</option><option value="ENVIADO">Aguardando assinatura</option><option value="ASSINADO">Assinado</option><option value="ERRO">Erro</option></select></div><div class="overflow-x-auto"><table class="w-full min-w-[1060px] text-left"><thead class="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500"><tr><th class="px-5 py-3">Linha</th><th class="px-3 py-3">Missionário</th><th class="px-3 py-3">Missão / contato</th><th class="px-3 py-3">Valores</th><th class="px-3 py-3">Status</th><th class="px-3 py-3">Tentativas</th><th class="px-5 py-3 text-right">Ações</th></tr></thead><tbody id="queueRows" class="divide-y divide-slate-100"></tbody></table></div><div id="queueEmpty" class="hidden px-6 py-12 text-center text-sm text-slate-500">Nenhum recibo nesta competência ou com os filtros selecionados.</div><div class="border-t border-slate-100 px-5 py-3 text-xs text-slate-400 sm:px-6">Sistema de Gestão de Prebendas · Conectado ao banco</div></section><section id="queueError" class="mt-5 hidden rounded-xl border border-rose-200 bg-rose-50 p-5"><b class="text-rose-900" id="queueErrorCode"></b><p class="mt-2 text-sm text-rose-800" id="queueErrorText"></p></section></section>`;
+    main.insertAdjacentHTML("beforebegin", `<nav class="no-print border-b border-slate-200 bg-white"><div class="mx-auto flex max-w-[1600px] gap-2 px-4 sm:px-6 lg:px-8"><button data-tab="operation" class="navTab border-b-2 border-blue-900 px-3 py-3 text-sm font-semibold text-blue-950">Operação & Disparos</button><button data-tab="people" class="navTab border-b-2 border-transparent px-3 py-3 text-sm font-semibold text-slate-500 hover:text-slate-900">Cadastro Geral</button></div></nav>`);
+    main.insertAdjacentHTML("beforeend", `
+      <section id="peoplePage" class="hidden"><div class="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end"><div><p class="mb-1 text-xs font-semibold uppercase tracking-[.16em] text-blue-700">Base pastoral</p><h2 class="text-2xl font-bold text-slate-950">Cadastro Geral</h2><p class="mt-2 text-sm text-slate-500">Missionários, contatos, missão e preferências de envio.</p></div><button id="newMissionary" class="rounded-lg bg-blue-950 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-900">+ Novo missionário</button></div><section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card"><div class="flex flex-col justify-between gap-3 border-b border-slate-100 p-5 sm:flex-row sm:items-center"><input id="peopleSearch" type="search" placeholder="Buscar por nome, CPF ou e-mail..." class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm sm:max-w-md"><span id="peopleCount" class="text-xs text-slate-500"></span></div><div class="overflow-x-auto"><table class="w-full min-w-[900px] text-left"><thead class="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500"><tr><th class="px-5 py-3">Missionário</th><th class="px-3 py-3">E-mail principal</th><th class="px-3 py-3">WhatsApp</th><th class="px-3 py-3">Missão</th><th class="px-3 py-3">Envio / situação</th><th class="px-5 py-3 text-right">Ação</th></tr></thead><tbody id="peopleRows" class="divide-y divide-slate-100"></tbody></table></div><div class="flex items-center justify-between border-t border-slate-100 px-5 py-3"><button id="peoplePrev" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Anterior</button><span id="peoplePageLabel" class="text-xs text-slate-500"></span><button id="peopleNext" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Próxima</button></div></section><div class="mt-4 text-center text-xs text-slate-400">Sistema de Gestão de Prebendas · Conectado ao banco</div></section>
+      <footer class="py-7 text-center text-xs text-slate-400">Sistema de Gestão de Prebendas · Conectado ao banco</footer>`);
+    app$("#robotStatus").textContent = "Robô: consultando";
+    app$("#batchMessage").textContent = "O acionamento do robô ocorre automaticamente em segundo plano no computador local.";
+    for (const [value, label] of [["AGUARDANDO_ASSINATURA", "Aguardando assinatura"], ["RECUSADO", "Recusado"], ["CANCELADO", "Cancelado"]]) {
+      if (!app$("#queueStatus").querySelector(`option[value="${value}"]`)) { const option=document.createElement("option"); option.value=value; option.textContent=label; app$("#queueStatus").append(option); }
+    }
+    window.lucide?.createIcons();
+
+    function renderCompetencies() {
+      const select = app$("#competencySelect");
+      select.innerHTML = appState.competencies.length ? appState.competencies.map((item) => `<option value="${item.id}" ${Number(item.id) === Number(appState.selectedId) ? "selected" : ""}>${appEsc(item.mes)}/${item.ano}</option>`).join("") : `<option value="">Nenhuma competência</option>`;
+      const selected = appState.competencies.find((item) => Number(item.id) === Number(appState.selectedId));
+      app$("#queueSubtitle").textContent = selected ? `${selected.mes}/${selected.ano} · ${selected.data_recibo ? `recibo ${appEsc(selected.data_recibo)}` : "sem data de recibo"}` : "Crie uma competência para começar a importar recibos.";
+    }
+    function renderQueue() {
+      const search = appNorm(app$("#queueSearch").value);
+      const status = app$("#queueStatus").value;
+      const visible = appState.items.filter((item) => (status === "all" || item.status_envio === status) && (!search || appNorm([item.nome,item.cpf,item.email_principal,item.email_secundario].join(" ")).includes(search)));
+      const counts = appState.counts;
+      app$("#totalCount").textContent = Number(appState.items.length).toLocaleString("pt-BR");
+      app$("#pendingCount").textContent = Number(counts.PENDENTE || 0).toLocaleString("pt-BR");
+      app$("#sentCount").textContent = (Number(counts.ENVIADO || 0) + Number(counts.AGUARDANDO_ASSINATURA || 0)).toLocaleString("pt-BR");
+      app$("#signedCount").textContent = Number(counts.ASSINADO || 0).toLocaleString("pt-BR");
+      app$("#errorCount").textContent = Number(counts.ERRO || 0).toLocaleString("pt-BR");
+      app$("#visibleCount").textContent = `${visible.length} itens`;
+      app$("#queueEmpty").classList.toggle("hidden", visible.length > 0);
+      app$("#queueRows").innerHTML = visible.map((item) => `<tr class="hover:bg-slate-50/70"><td class="px-5 py-4 text-xs text-slate-500">${appEsc(item.ordem_linha ?? "—")}</td><td class="px-3 py-4"><b class="block text-sm text-slate-800">${appEsc(item.nome)}</b><span class="text-xs text-slate-400">${appEsc(item.cpf)}</span>${item.caminho_pdf ? `<span class="mt-1 inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700"><i data-lucide="file-check-2" class="h-3 w-3"></i>PDF OK</span>` : ""}</td><td class="px-3 py-4"><span class="block max-w-56 truncate text-xs text-slate-700">${appEsc(item.nome_missao || item.local_casa || "Sem missão")}</span><span class="block max-w-56 truncate text-xs text-slate-400">${appEsc(item.email_principal)}</span></td><td class="px-3 py-4 text-xs text-slate-600"><span class="block">Líquido ${Number(item.valor_liquido || 0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}</span><span class="block text-slate-400">Proventos ${Number(item.total_proventos ?? (Number(item.valor_sustento||0)+Number(item.valor_ferias_outros||0)+Number(item.inss||0)+Number(item.despesas_medicas||0))).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}</span><span class="text-slate-400">Descontos ${Number(item.total_descontos ?? (Number(item.inss||0)+Number(item.despesas_medicas||0)+Number(item.irrf||0))).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}</span></td><td class="px-3 py-4"><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${statusPills[item.status_envio] || statusPills.PENDENTE}">${appStatus[item.status_envio] || appEsc(item.status_envio)}</span></td><td class="px-3 py-4 text-sm text-slate-600">${Number(item.tentativas || 0)}</td><td class="px-5 py-4"><div class="flex justify-end gap-1"><button data-row-action="contact" data-id="${item.id}" title="Editar contato" class="rounded p-2 text-slate-500 hover:bg-slate-100"><i data-lucide="pencil" class="h-4 w-4"></i></button><button data-row-action="retry" data-id="${item.id}" title="Redisparar" class="rounded p-2 text-blue-700 hover:bg-blue-50"><i data-lucide="rotate-cw" class="h-4 w-4"></i></button><button data-row-action="print" data-id="${item.id}" title="Imprimir recibo" class="rounded p-2 text-slate-500 hover:bg-slate-100"><i data-lucide="printer" class="h-4 w-4"></i></button><button data-row-action="whatsapp" data-id="${item.id}" title="WhatsApp" class="rounded p-2 text-emerald-700 hover:bg-emerald-50"><i data-lucide="message-circle" class="h-4 w-4"></i></button></div></td></tr>`).join("");
+      window.lucide?.createIcons();
+    }
+    async function loadQueue() {
+      if (!appState.selectedId) { appState.items=[]; appState.counts={}; renderQueue(); return; }
+      const result = await appApi.prebendas(appState.selectedId);
+      appState.items = result.data || []; appState.counts = result.contagens_status || {}; renderQueue();
+    }
+    async function loadCompetencies() {
+      appState.competencies = await appApi.competencies();
+      if (!appState.selectedId || !appState.competencies.some((item) => Number(item.id) === Number(appState.selectedId))) appState.selectedId = appState.competencies[0]?.id || null;
+      renderCompetencies(); await loadQueue();
+    }
+    async function loadMissions() { appState.missions = await appApi.missions(); }
+    function missionOptions(selected = "") { return `<option value="">Sem missão</option>${appState.missions.map((mission) => `<option value="${mission.id}" ${Number(mission.id) === Number(selected) ? "selected" : ""}>${appEsc(mission.local_casa)} · ${appEsc(mission.nome_missao)}</option>`).join("")}`; }
+    async function loadPeople() {
+      const result = await appApi.missionarios(appState.peopleQuery, 25, appState.peopleOffset);
+      appState.people = result.data || []; appState.peopleTotal = Number(result.total || 0); renderPeople();
+    }
+    function renderPeople() {
+      app$("#peopleCount").textContent = `${appState.peopleTotal.toLocaleString("pt-BR")} missionários`;
+      app$("#peoplePageLabel").textContent = appState.peopleTotal ? `${Math.floor(appState.peopleOffset / 25) + 1} / ${Math.ceil(appState.peopleTotal / 25)}` : "0 registros";
+      app$("#peoplePrev").disabled = appState.peopleOffset <= 0;
+      app$("#peopleNext").disabled = appState.peopleOffset + 25 >= appState.peopleTotal;
+      app$("#peopleRows").innerHTML = appState.people.map((person) => `<tr class="hover:bg-slate-50/70"><td class="px-5 py-4"><b class="block text-sm text-slate-800">${appEsc(person.nome)}</b><span class="text-xs text-slate-400">${appEsc(person.cpf)}</span></td><td class="px-3 py-4 text-xs text-slate-600">${appEsc(person.email_principal)}</td><td class="px-3 py-4 text-xs text-slate-600">${appEsc(person.whatsapp || "—")}</td><td class="px-3 py-4 text-xs text-slate-600">${appEsc(person.local_casa || person.nome_missao || "—")}</td><td class="px-3 py-4"><span class="rounded-full px-2 py-1 text-[11px] ${Number(person.nao_enviar_padrao) ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}">${Number(person.nao_enviar_padrao) ? "Não enviar" : "Enviar"}</span><span class="ml-1 text-[11px] text-slate-400">${Number(person.situacao_ativo) ? "Ativo" : "Inativo"}</span></td><td class="px-5 py-4 text-right"><button data-people-edit="${person.id}" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Editar rápido</button></td></tr>`).join("");
+    }
+    function showCompetencyForm(item = null) {
+      const fields = `<form id="competencyForm" class="grid gap-3 sm:grid-cols-2">${fieldHtml("Mês","mes",item?.mes || "", "text", true)}${fieldHtml("Ano","ano",item?.ano || new Date().getFullYear(), "number", true)}${fieldHtml("Data do recibo","data_recibo",item?.data_recibo || "", "date")}<label class="block"><span class="mb-1.5 block text-xs font-semibold text-slate-600">Pasta Clicksign (URL)</span><input name="clicksign_folder_url" type="url" value="${appEsc(item?.clicksign_folder_url || "")}" class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"></label><label class="block sm:col-span-2"><span class="mb-1.5 block text-xs font-semibold text-slate-600">E-mail Observador (Arquivo Morto Clicksign)</span><input name="email_observador" type="email" placeholder="arquivo.prebendas@instituicao.org.br" value="${appEsc(item?.email_observador || "")}" class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"></label><div class="sm:col-span-2">${fieldHtml("Assunto do e-mail","assunto_email",item?.assunto_email || "")}</div><label class="sm:col-span-2"><span class="mb-1.5 block text-xs font-semibold text-slate-600">Mensagem do mês</span><textarea name="mensagem_email" rows="4" class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm">${appEsc(item?.mensagem_email || "")}</textarea></label></form>`;
+      modal(item ? "Configurar competência" : "Nova competência", "Configuração local do mês e dos dados de envio.", fields, `<button data-modal-close class="rounded-lg border border-slate-200 px-4 py-2 text-sm">Cancelar</button><button id="saveCompetency" class="rounded-lg bg-blue-950 px-4 py-2 text-sm font-semibold text-white">${item ? "Salvar alterações" : "Criar competência"}</button>`);
+    }
+    function showImportForm() {
+      if (!appState.selectedId) { notify("Crie ou selecione uma competência antes de importar.", "error"); return; }
+      modal("Importar planilha da Controladoria", "O arquivo é processado no navegador e enviado somente para a API local.", `<label class="flex cursor-pointer flex-col items-center rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-5 py-8 text-center"><i data-lucide="file-spreadsheet" class="h-8 w-8 text-blue-800"></i><b class="mt-3 text-sm">Selecionar planilha .xlsx</b><span class="mt-1 text-xs text-slate-500">Aba Cadastro de Pessoas · cabeçalho na linha 3</span><input id="controlFile" type="file" accept=".xlsx,.xls" class="sr-only"></label><div id="importPreview" class="mt-4 hidden text-sm"></div>`, `<button data-modal-close class="rounded-lg border border-slate-200 px-4 py-2 text-sm">Cancelar</button><button id="confirmImport" disabled class="rounded-lg bg-blue-950 px-4 py-2 text-sm font-semibold text-white opacity-50">Importar lote</button>`);
+    }
+    function openContactEdit(item) {
+      const person = appState.people.find((row) => Number(row.id) === Number(item.missionario_id));
+      const selectedMission = person?.missao_id || appState.missions.find((mission) => mission.local_casa === item.local_casa)?.id || "";
+      modal("Editar dados de contato", item.nome, `<form id="contactForm" class="grid gap-3">${fieldHtml("E-mail principal","email_principal",item.email_principal,"email",true)}${fieldHtml("E-mail secundário","email_secundario",item.email_secundario || "","email")}${fieldHtml("WhatsApp","whatsapp",item.whatsapp || "","tel")}<label><span class="mb-1.5 block text-xs font-semibold text-slate-600">Missão</span><select name="missao_id" class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm">${missionOptions(selectedMission)}</select></label><label class="flex items-center gap-2 text-sm"><input name="nao_enviar_padrao" type="checkbox" ${Number(item.nao_enviar_padrao) ? "checked" : ""} class="accent-blue-900">Não enviar por padrão</label><input type="hidden" name="missionario_id" value="${item.missionario_id}"></form>`, `<button data-modal-close class="rounded-lg border border-slate-200 px-4 py-2 text-sm">Cancelar</button><button id="saveContact" data-item-id="${item.id}" class="rounded-lg bg-blue-950 px-4 py-2 text-sm font-semibold text-white">Salvar contato</button>`);
+    }
+    function showNewPerson() {
+      modal("Novo missionário", "Cadastro manual na base pastoral.", `<form id="newPersonForm" class="grid gap-3 sm:grid-cols-2">${fieldHtml("Nome completo","nome","","text",true)}${fieldHtml("CPF","cpf","","text",true)}<div class="sm:col-span-2">${fieldHtml("E-mail principal","email_principal","","email",true)}</div>${fieldHtml("E-mail secundário","email_secundario")} ${fieldHtml("WhatsApp","whatsapp","","tel")}<label class="sm:col-span-2"><span class="mb-1.5 block text-xs font-semibold text-slate-600">Missão</span><select name="missao_id" class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm">${missionOptions()}</select></label><label class="flex items-center gap-2 text-sm"><input name="nao_enviar_padrao" type="checkbox" class="accent-blue-900">Não enviar por padrão</label></form>`, `<button data-modal-close class="rounded-lg border border-slate-200 px-4 py-2 text-sm">Cancelar</button><button id="saveNewPerson" class="rounded-lg bg-blue-950 px-4 py-2 text-sm font-semibold text-white">Cadastrar</button>`);
+    }
+    function showQuickPerson(person) {
+      modal("Editar dados do missionário", person.nome, `<form id="quickPersonForm" class="grid gap-3 sm:grid-cols-2"><div class="sm:col-span-2">${fieldHtml("E-mail principal","email_principal",person.email_principal,"email",true)}</div>${fieldHtml("E-mail secundário","email_secundario",person.email_secundario || "","email")}${fieldHtml("WhatsApp","whatsapp",person.whatsapp || "","tel")}<label class="sm:col-span-2"><span class="mb-1.5 block text-xs font-semibold text-slate-600">Missão</span><select name="missao_id" class="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm">${missionOptions(person.missao_id)}</select></label><label class="flex items-center gap-2 text-sm"><input name="nao_enviar_padrao" type="checkbox" ${Number(person.nao_enviar_padrao) ? "checked" : ""} class="accent-blue-900">Não enviar por padrão</label><input type="hidden" name="id" value="${person.id}"></form>`, `<button data-modal-close class="rounded-lg border border-slate-200 px-4 py-2 text-sm">Cancelar</button><button id="saveQuickPerson" class="rounded-lg bg-blue-950 px-4 py-2 text-sm font-semibold text-white">Salvar</button>`);
+    }
+    function setTab(tab) {
+      appState.tab = tab;
+      app$("#operationPage").classList.toggle("hidden", tab !== "operation");
+      main.classList.remove("hidden");
+      app$("#peoplePage").classList.toggle("hidden", tab !== "people");
+      document.querySelectorAll(".navTab").forEach((button) => { const active = button.dataset.tab === tab; button.className = `navTab border-b-2 px-3 py-3 text-sm font-semibold ${active ? "border-blue-900 text-blue-950" : "border-transparent text-slate-500 hover:text-slate-900"}`; });
+      if (tab === "people") { loadMissions().then(loadPeople).catch((error) => notify(error.message,"error")); }
+    }
+    function setHeaderRobot(active) {
+      const badge = document.querySelector("header #robotStatus");
+      badge.className = `flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold ${active ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-700"}`;
+      badge.textContent = `Robô Local: ${active ? "ATIVO" : "PAUSADO"}`;
+      app$("#robotToggleLocal").textContent = active ? "Robô ativo" : "Robô pausado";
+    }
+    async function changeRobot(active) {
+      const mode = document.querySelector('input[name="failureMode"]:checked').value;
+      const line = app$("#stopLine").value ? Number(app$("#stopLine").value) : null;
+      const result = await appApi.saveControl({ ativo:active ? 1 : 0, status:active ? "RODANDO" : "PAUSADO", competencia_id:appState.selectedId ? Number(appState.selectedId) : null, parar_na_linha:line, parar_ate_linha:line, modo_erro:mode, continuar_no_erro:mode === "CONTINUAR" ? 1 : 0, modo_visivel:app$("#visibleMode").checked ? 1 : 0 });
+      const message = active ? result.worker?.alreadyRunning ? "Worker já em execução; fila verificada em segundo plano." : "Robô acionado automaticamente em segundo plano..." : "Robô pausado.";
+      setHeaderRobot(active); app$("#batchMessage").textContent = message; notify(message, "success");
+    }
+
+    document.querySelectorAll(".navTab").forEach((button) => button.addEventListener("click", () => setTab(button.dataset.tab)));
+    app$("#competencySelect").addEventListener("change", async (event) => { appState.selectedId = event.target.value || null; renderCompetencies(); await guarded(() => loadQueue()); });
+    app$("#competencyConfig").addEventListener("click", () => showCompetencyForm(appState.competencies.find((item) => Number(item.id) === Number(appState.selectedId)) || null));
+    app$("#importOpen").addEventListener("click", showImportForm);
+    app$("#generatePdfs").addEventListener("click", async (event) => {
+      if (!appState.selectedId) { notify("Selecione uma competência antes de gerar os PDFs.", "error"); return; }
+      const button = event.currentTarget;
+      const original = button.innerHTML;
+      button.disabled = true; button.textContent = "Gerando PDFs...";
+      const result = await guarded(() => appApi.request("/gerar-pdfs", { method:"POST", body:JSON.stringify({ competencia_id:Number(appState.selectedId) }) }));
+      button.disabled = false; button.innerHTML = original; window.lucide?.createIcons();
+      if (result) { await loadQueue(); notify(`${result.generated} PDF(s) gerado(s)${result.errors?.length ? ` · ${result.errors.length} erro(s)` : ""}.`, result.errors?.length ? "error" : "success"); }
+    });
+    app$("#queueSearch").addEventListener("input", renderQueue); app$("#queueStatus").addEventListener("change", renderQueue);
+    app$("#peoplePrev").addEventListener("click", () => { appState.peopleOffset = Math.max(0, appState.peopleOffset - 25); loadPeople().catch((error) => notify(error.message,"error")); });
+    app$("#peopleNext").addEventListener("click", () => { appState.peopleOffset += 25; loadPeople().catch((error) => notify(error.message,"error")); });
+    app$("#peopleSearch").addEventListener("input", () => { clearTimeout(window.peopleSearchTimer); window.peopleSearchTimer = setTimeout(() => { appState.peopleQuery = app$("#peopleSearch").value; appState.peopleOffset = 0; loadPeople().catch((error) => notify(error.message,"error")); }, 250); });
+    app$("#newMissionary").addEventListener("click", async () => { try { await loadMissions(); showNewPerson(); } catch (error) { notify(error.message,"error"); } });
+    app$("#robotToggleLocal").addEventListener("click", () => changeRobot(app$("#robotToggleLocal").textContent.includes("pausado")).catch((error) => notify(error.message,"error")));
+    app$("#robotToggle").addEventListener("click", () => app$("#robotToggleLocal").click());
+    app$("#pauseBatch").addEventListener("click", () => changeRobot(false).catch((error) => notify(error.message,"error")));
+    app$("#visibleMode").addEventListener("change", async (event) => {
+      try { await appApi.saveControl({ modo_visivel:event.target.checked ? 1 : 0 }); notify("Preferência de visibilidade salva. Reinicie o worker para aplicar.", "success"); }
+      catch (error) { notify(error.message,"error"); }
+    });
+    app$("#syncSignatures").addEventListener("click", async (event) => {
+      if (!appState.selectedId) { notify("Selecione uma competência para sincronizar.","error"); return; }
+      const button=event.currentTarget; button.disabled=true; const original=button.textContent; button.textContent="Sincronizando...";
+      const result=await guarded(()=>appApi.synchronize({ competencia_id:Number(appState.selectedId) }));
+      button.disabled=false; button.textContent=original;
+      if (result) {
+        const message=result.worker?.alreadyRunning ? "Sincronização registrada; worker já está em execução." : "Robô acionado automaticamente em segundo plano para sincronizar assinaturas...";
+        app$("#batchMessage").textContent=message; notify(message,"success");
+      }
+    });
+    app$("#startBatch").addEventListener("click", async () => {
+      if (!appState.selectedId) { notify("Selecione uma competência antes de iniciar.","error"); return; }
+      const limit = Number(app$("#stopLine").value);
+      const pending = appState.items.filter((item) => item.status_envio === "PENDENTE" && (!limit || Number(item.ordem_linha) <= limit)).length;
+      if (!pending) { notify("Não há recibos pendentes até a linha selecionada."); return; }
+      try { await changeRobot(true); }
+      catch (error) { notify(error.message,"error"); }
+    });
+    app$("#retryAll").addEventListener("click", async () => {
+      if (!appState.selectedId) return;
+      const result = await guarded(() => appApi.request("/prebendas", { method:"PUT", body:JSON.stringify({ action:"reprocessar_erros", competencia_id:Number(appState.selectedId) }) }), "Itens com erro retornaram para a fila pendente.");
+      if (result) await loadQueue();
+    });
+    app$("#queueRows").addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-row-action]"); if (!button) return;
+      const item = appState.items.find((row) => Number(row.id) === Number(button.dataset.id)); if (!item) return;
+      if (button.dataset.rowAction === "contact") { try { await loadMissions(); openContactEdit(item); } catch (error) { notify(error.message,"error"); } }
+      if (button.dataset.rowAction === "retry") {
+        const result = await guarded(() => appApi.updatePrebenda(item.id, { status_envio:"PENDENTE", tentativas:Number(item.tentativas || 0) + 1 }), "Recibo retornado à fila pendente."); if (result) await loadQueue();
+      }
+      if (button.dataset.rowAction === "print") {
+        if (item.caminho_pdf) window.open(item.caminho_pdf, "_blank", "noopener,noreferrer");
+        else { modal("Imprimir linha do recibo", `${item.nome} · ${item.cpf}`, `<div class="space-y-2 text-sm"><p>Competência: ${appEsc(appState.competencies.find((row) => Number(row.id) === Number(appState.selectedId))?.mes || "")} / ${appEsc(appState.competencies.find((row) => Number(row.id) === Number(appState.selectedId))?.ano || "")}</p><p>Missão: ${appEsc(item.nome_missao || item.local_casa || "—")}</p><p>Valor líquido: ${Number(item.valor_liquido || 0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}</p></div>`, `<button data-modal-close class="rounded-lg border px-4 py-2 text-sm">Fechar</button><button id="printCurrent" class="rounded-lg bg-blue-950 px-4 py-2 text-sm text-white">Imprimir</button>`); }
+      }
+      if (button.dataset.rowAction === "whatsapp") {
+        const phone = String(item.whatsapp || "").replace(/\D/g, ""); if (!phone) { notify("Este missionário não possui WhatsApp cadastrado.","error"); return; }
+        const month = appState.competencies.find((row) => Number(row.id) === Number(appState.selectedId));
+        const text = `Olá, ${item.nome.split(/\s+/)[0]}! Seu recibo de prebenda de ${month?.mes || ""}/${month?.ano || ""} foi enviado para assinatura. Confira seu e-mail para concluir.`;
+        window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+      }
+    });
+    app$("#peopleRows").addEventListener("click", async (event) => { const button = event.target.closest("[data-people-edit]"); if (!button) return; try { await loadMissions(); const person = appState.people.find((row) => Number(row.id) === Number(button.dataset.peopleEdit)); showQuickPerson(person); } catch (error) { notify(error.message,"error"); } });
+    app$("#modalClose").addEventListener("click", closeModal); document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeModal(); });
+    app$("#modal").addEventListener("click", async (event) => {
+      if (event.target === app$("#modal") || event.target.closest("[data-modal-close]")) { closeModal(); return; }
+      if (event.target.closest("#printCurrent")) { window.print(); return; }
+      const competencyButton = event.target.closest("#saveCompetency");
+      if (competencyButton) {
+        const form = app$("#competencyForm"); if (!form.reportValidity()) return;
+        const values = Object.fromEntries(new FormData(form)); values.ano = Number(values.ano);
+        const existing = appState.competencies.find((item) => Number(item.id) === Number(appState.selectedId));
+        const saved = await guarded(() => existing ? appApi.updateCompetency(existing.id, values) : appApi.createCompetency(values), existing ? "Competência atualizada." : "Competência criada.");
+        if (saved) { appState.selectedId = saved.id || appState.selectedId; closeModal(); await loadCompetencies(); }
+      }
+      if (event.target.closest("#saveContact")) {
+        const form = app$("#contactForm"); if (!form.reportValidity()) return;
+        const values = Object.fromEntries(new FormData(form)); const id = Number(values.missionario_id); const body = { email_principal:values.email_principal, email_secundario:values.email_secundario || null, whatsapp:values.whatsapp || null, missao_id:values.missao_id || null, nao_enviar_padrao:form.elements.nao_enviar_padrao.checked ? 1 : 0 };
+        const saved = await guarded(() => appApi.updateMissionario(id, body), "Contato atualizado."); if (saved) { closeModal(); await Promise.all([loadQueue(), appState.tab === "people" ? loadPeople() : Promise.resolve()]); }
+      }
+      if (event.target.closest("#saveNewPerson")) {
+        const form = app$("#newPersonForm"); if (!form.reportValidity()) return;
+        const values = Object.fromEntries(new FormData(form)); values.nao_enviar_padrao = form.elements.nao_enviar_padrao.checked ? 1 : 0;
+        const saved = await guarded(() => appApi.createMissionario(values), "Missionário cadastrado."); if (saved) { closeModal(); appState.peopleOffset=0; await loadPeople(); }
+      }
+      if (event.target.closest("#saveQuickPerson")) {
+        const form = app$("#quickPersonForm"); if (!form.reportValidity()) return;
+        const values = Object.fromEntries(new FormData(form)); values.nao_enviar_padrao=form.elements.nao_enviar_padrao.checked ? 1 : 0;
+        const saved = await guarded(() => appApi.updateMissionario(Number(values.id), values), "Dados do missionário atualizados."); if (saved) { closeModal(); await loadPeople(); }
+      }
+      if (event.target.closest("#confirmImport")) {
+        const button = event.target.closest("#confirmImport"); const records = window.pendingPrebendasImport || []; if (!records.length) return;
+        button.disabled=true; button.textContent="Importando...";
+        const result = await guarded(() => appApi.importPrebendas({ competencia_id:Number(appState.selectedId), registros:records }), "Importação da competência concluída.");
+        if (result) { window.pendingPrebendasImport=[]; closeModal(); await loadQueue(); notify(`${result.inserted} incluídos · ${result.updated} atualizados · ${result.skipped} ignorados`, "success"); }
+        else { button.disabled=false; button.textContent="Tentar novamente"; }
+      }
+    });
+    app$("#modal").addEventListener("change", async (event) => {
+      if (event.target.id !== "controlFile") return;
+      const file = event.target.files?.[0]; if (!file) return;
+      try {
+        const workbook = XLSX.read(await file.arrayBuffer(), { type:"array", cellDates:true });
+        const sheetName = workbook.SheetNames.find((name) => appNorm(name) === "cadastro de pessoas");
+        if (!sheetName) throw new Error("A planilha não contém a aba Cadastro de Pessoas.");
+        const matrix = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header:1, range:2, defval:"", raw:true });
+        const headers = (matrix.shift() || []).map(appNorm);
+        const findIndex = (...aliases) => { for (const alias of aliases) { const idx = headers.findIndex((header) => header === appNorm(alias)); if (idx >= 0) return idx; } for (const alias of aliases) { const needle=appNorm(alias); const idx=headers.findIndex((header)=>needle.length>3&&header.includes(needle)); if(idx>=0)return idx; } return -1; };
+        const value = (row, ...aliases) => { const idx=findIndex(...aliases); return idx<0 ? "" : row[idx]; };
+        const parseAmount = (raw) => {
+          if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
+          const text=String(raw??"").trim(); if(!text||/^#(?:VALUE!|REF!|N\/A|DIV\/0!|NAME\?|NUM!|NULL!)/i.test(text))return 0;
+          const normalized=text.replace(/R\$\s?/i,"").replace(/\s/g,"").includes(",")?text.replace(/R\$\s?/i,"").replace(/\s/g,"").replace(/\./g,"").replace(",","."):text.replace(/[^\d.-]/g,"");
+          const amount=Number(normalized.replace(/[^\d.-]/g,"")); return Number.isFinite(amount)?amount:0;
+        };
+        const data = matrix.map((row,index) => {
+          const rawSustain=value(row,"TOTAL SUSTENTO PASTORAL");
+          const components={ repasse_coordenacao:parseAmount(value(row,"REPASSE COORDENAÇÃO","REPASSE COORDENACAO")), repasse_formacao:parseAmount(value(row,"REPASSE FORMAÇÃO","REPASSE FORMACAO")), repasse_alimentacao:parseAmount(value(row,"REPASSE ALIMENTAÇÃO","REPASSE ALIMENTACAO")), repasse_casal:parseAmount(value(row,"REPASSE CASAL")), repasse_crianca:parseAmount(value(row,"REPASSE CRIANÇA","REPASSE CRIANCA")) };
+          const sustainText=String(rawSustain??"").trim();
+          const invalidSustain=!sustainText||/^#(?:VALUE!|REF!|N\/A|DIV\/0!|NAME\?|NUM!|NULL!)/i.test(sustainText);
+          const valor_sustento=invalidSustain?Object.values(components).reduce((sum,value)=>sum+value,0):parseAmount(rawSustain);
+          const valor_ferias_outros=parseAmount(value(row,"FÉRIAS/OUTROS","FERIAS/OUTROS","FÉRIAS","FERIAS","OUTROS*","OUTROS"));
+          const inss=parseAmount(value(row,"INSS 11%","INSS"));
+          const despesas_medicas=parseAmount(value(row,"DESPESAS MÉDICAS","DESPESAS MEDICAS"));
+          const irrf=parseAmount(value(row,"IRRF"));
+          return { ordem_linha:index+4, nome:String(value(row,"NOME","NOME COMPLETO")||"").trim(), cpf:String(value(row,"CPF")||"").replace(/\D/g,""), email:String(value(row,"EMAIL","E-MAIL","EMAIL PRINCIPAL")||"").trim(), missao:String(value(row,"MISSÃO / CASA COMUNITÁRIA","MISSÃO/CASA COMUNITÁRIA","MISSÃO","MISSAO")||"").trim(), nao_enviar:String(value(row,"NÃO ENVIAR","NAO ENVIAR")||"").trim().toUpperCase()==="SIM", ...components, valor_sustento, valor_ferias_outros, inss, despesas_medicas, irrf, total_proventos:valor_sustento+valor_ferias_outros+inss+despesas_medicas, total_descontos:inss+despesas_medicas+irrf, valor_liquido:valor_sustento+valor_ferias_outros-irrf };
+        }).filter((record)=>record.nome&&record.cpf.length>0);
+        window.pendingPrebendasImport=data;
+        const sendable=data.filter((record)=>!record.nao_enviar).length;
+        const preview=app$("#importPreview"); preview.classList.remove("hidden"); preview.textContent=`${data.length} registros identificados · ${sendable} para envio · ${data.length-sendable} marcados para não enviar.`;
+        const confirm=app$("#confirmImport"); confirm.disabled=!sendable; confirm.classList.toggle("opacity-50",!sendable);
+      } catch (error) { notify(error.message || "Não foi possível ler a planilha.","error"); }
+    });
+
+    (async function init() {
+      try {
+        const [control] = await Promise.all([appApi.control().catch(() => ({ ativo:0, parar_na_linha:null, modo_erro:"CONTINUAR" })), loadCompetencies()]);
+        app$("#stopLine").value=control.parar_na_linha || "";
+        app$("#visibleMode").checked=Number(control.modo_visivel ?? 1)===1;
+        const failureMode=control.modo_erro === "PARAR" ? "PARAR" : "CONTINUAR";
+        document.querySelector(`input[name="failureMode"][value="${failureMode}"]`).checked=true;
+        setHeaderRobot(Number(control.ativo)===1 || control.status === "RODANDO");
+        await loadMissions();
+      } catch (error) { notify(error.message || "Falha ao carregar o banco local.","error"); }
+    })();
+  </script>
+</body>
+</html>

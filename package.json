@@ -1,0 +1,17 @@
+{
+  "name": "folha-em-dia",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node dev-server.js",
+    "importar-base": "node scripts/importar-base.mjs",
+    "gerar-pdfs": "node scripts/gerar-pdfs.mjs"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.15.15",
+    "dotenv": "^16.4.7",
+    "pdfkit": "^0.17.2",
+    "xlsx": "^0.18.5"
+  }
+}
