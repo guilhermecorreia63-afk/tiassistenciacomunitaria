@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { open, readFile, unlink, writeFile } from "node:fs/promises";
+import { appendFile, open, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getClient } from "./_db.js";
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const workerPath = join(projectRoot, "worker.py");
@@ -27,6 +28,18 @@ async function removeLockFor(workerPid) {
   if (current && Number(current.workerPid) === Number(workerPid)) {
     try { await unlink(lockPath); } catch {}
   }
+}
+
+async function recordWorkerFailure(message) {
+  try {
+    await getClient().execute({
+      sql:"UPDATE controle_robo SET status='PARADO',ativo=0,mensagem_status=?,atualizado_em=CURRENT_TIMESTAMP WHERE id=1 AND status='RODANDO'",
+      args:[message],
+    });
+  } catch {}
+  try {
+    await appendFile(join(projectRoot, "worker.log"), `${new Date().toISOString()} [runner] ${message}\n`, "utf8");
+  } catch {}
 }
 
 export async function iniciarWorker(action) {
@@ -68,8 +81,13 @@ export async function iniciarWorker(action) {
     child.once("error", (error) => {
       spawnError = error;
       setTimeout(() => { void removeLockFor(child.pid); }, 100);
+      const code = /^[A-Z0-9_]+$/.test(String(error?.code || "")) ? error.code : "SPAWN_ERROR";
+      void recordWorkerFailure(`Erro ao iniciar worker Python (${code}); verifique Python/PATH.`);
     });
-    child.once("exit", () => { void removeLockFor(child.pid); });
+    child.once("exit", (code) => {
+      void removeLockFor(child.pid);
+      if (code !== 0 && code !== null) void recordWorkerFailure(`Worker encerrou com código ${Number(code)}; consulte worker.log.`);
+    });
     if (!child.pid) throw new Error("Não foi possível obter o PID do worker.");
     const lock = { ownerPid:process.pid, workerPid:child.pid, action, startedAt:Date.now() };
     await writeFile(lockPath, JSON.stringify(lock), { encoding:"utf8", flag:"w" });

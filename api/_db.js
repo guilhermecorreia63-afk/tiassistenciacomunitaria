@@ -109,6 +109,8 @@ export async function ensureTables() {
           continuar_no_erro INTEGER DEFAULT 1,
           modo_visivel INTEGER DEFAULT 1,
           acao_pendente TEXT,
+          mensagem_status TEXT,
+          cadastrar_novo_signatario INTEGER DEFAULT 1,
           atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )`,
         "INSERT OR IGNORE INTO controle_robo (id, ativo) VALUES (1, 0)",
@@ -121,6 +123,8 @@ export async function ensureTables() {
       await ensureColumn(db, "controle_robo", "competencia_id", "INTEGER");
       await ensureColumn(db, "controle_robo", "parar_ate_linha", "INTEGER");
       await ensureColumn(db, "controle_robo", "continuar_no_erro", "INTEGER DEFAULT 1");
+      await ensureColumn(db, "controle_robo", "mensagem_status", "TEXT");
+      await ensureColumn(db, "controle_robo", "cadastrar_novo_signatario", "INTEGER DEFAULT 1");
       await db.execute("UPDATE controle_robo SET status = CASE WHEN ativo = 1 THEN 'RODANDO' ELSE 'PAUSADO' END WHERE status IS NULL OR status = '' OR (status = 'PAUSADO' AND ativo = 1)");
     })().catch((error) => {
       schemaPromise = undefined;

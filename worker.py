@@ -5,13 +5,19 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
+import io
 import json
 import os
 import re
 import sqlite3
 import socket
 import subprocess
+import tempfile
 import time
+import traceback
+import unicodedata
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -23,10 +29,13 @@ from playwright.sync_api import Locator, Page, Playwright, TimeoutError as Playw
 
 
 ROOT = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = ROOT / "local.db"
 WORKER_LOCK_PATH = ROOT / ".worker.lock"
+WORKER_LOG_PATH = ROOT / "worker.log"
 DEFAULT_CDP_URL = "http://localhost:9222"
 DEFAULT_CLICKSIGN_URL = "https://app.clicksign.com/signin"
+DEFAULT_CLICKSIGN_ACCOUNT_ID = "63052"
 MAX_ATTEMPTS = 3
 POLL_SECONDS = 3
 
@@ -65,6 +74,8 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
     "new_envelope": [
         ("role", ("button", re.compile(r"^\+?\s*adicionar documentos$", re.I))),
         ("text", re.compile(r"^\+?\s*adicionar documentos$", re.I)),
+        ("css", 'button:has-text("Adicionar documentos")'),
+        ("text", re.compile(r"adicionar documentos", re.I)),
         ("role", ("button", re.compile(r"novo envelope|novo documento|adicionar envelope", re.I))),
         ("text", re.compile(r"novo envelope|novo documento|adicionar envelope", re.I)),
         ("css", 'button[data-testid*="new" i], a[href*="envelope/new"]'),
@@ -77,6 +88,11 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
         ("text", re.compile(r"arraste e solte os documentos aqui", re.I)),
         ("label", re.compile(r"arquivo|documento|upload|anexar", re.I)),
         ("role", ("button", re.compile(r"adicionar arquivo|selecionar arquivo|upload", re.I))),
+    ],
+    "upload_trigger": [
+        ("role", ("button", re.compile(r"clique aqui ou arraste os arquivos|arraste e solte os documentos aqui", re.I))),
+        ("text", re.compile(r"clique aqui ou arraste os arquivos|arraste e solte os documentos aqui", re.I)),
+        ("css", '[data-testid*="upload-area" i], [aria-label*="clique aqui ou arraste" i]'),
     ],
     "advance": [
         ("role", ("button", re.compile(r"^(avan.ar|continuar|pr.ximo|next)$", re.I))),
@@ -92,6 +108,10 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
         ("css", 'button[data-testid*="signer" i], button[aria-label*="signat" i]'),
         ("xpath", '//button[contains(.,"signatário") or contains(.,"signatario")]'),
     ],
+    "signers_heading": [
+        ("role", ("heading", re.compile(r"^signatários\s*\*$|^signatarios\s*\*$", re.I))),
+        ("text", re.compile(r"^signatários\s*\*$|^signatarios\s*\*$", re.I)),
+    ],
     "signer_name": [
         ("label", re.compile(r"nome completo|nome do signat.rio", re.I)),
         ("placeholder", re.compile(r"nome completo|nome do signat.rio", re.I)),
@@ -105,6 +125,32 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
         ("role", ("textbox", re.compile(r"e-?mail", re.I))),
         ("css", 'input[type="email"], input[name*="email" i]'),
         ("xpath", '//input[contains(@name,"email") or contains(@placeholder,"mail")]'),
+    ],
+    "signer_cpf": [
+        ("label", re.compile(r"^cpf$", re.I)),
+        ("placeholder", re.compile(r"cpf", re.I)),
+        ("role", ("textbox", re.compile(r"cpf", re.I))),
+        ("css", 'input[name*="cpf" i], input[autocomplete="off"][inputmode="numeric"]'),
+    ],
+    "signer_agenda": [
+        ("role", ("button", re.compile(r"^signatário da agenda$", re.I))),
+        ("role", ("button", re.compile(r"^signat.rio da agenda$", re.I))),
+        ("text", re.compile(r"^signat.rio da agenda$", re.I)),
+    ],
+    "agenda_signer_search": [
+        ("css", 'input[placeholder="Busque por um contato"], [data-testid="contactSearchInputField"] input'),
+        ("placeholder", re.compile(r"^busque por um contato$", re.I)),
+        ("placeholder", re.compile(r"buscar.*(signat.rio|contato)|e-?mail", re.I)),
+        ("role", ("textbox", re.compile(r"buscar.*(signat.rio|contato)|e-?mail", re.I))),
+        ("css", 'input[type="search"], input[name*="search" i]'),
+    ],
+    "agenda_contact_rows": [
+        ("css", "table tbody tr, [role='row']"),
+        ("xpath", '//table//tr | //*[@role="row"]'),
+    ],
+    "agenda_cancel": [
+        ("role", ("button", re.compile(r"^cancelar$", re.I))),
+        ("text", re.compile(r"^cancelar$", re.I)),
     ],
     "email_token_auth": [
         ("role", ("radio", re.compile(r"e-?mail|token", re.I))),
@@ -121,7 +167,24 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
         ("css", 'button[data-testid*="confirm" i]'),
         ("xpath", '//button[contains(.,"Confirmar") or contains(.,"Adicionar")]'),
     ],
+    "signer_role_dropdown": [
+        ("label", re.compile(r"^assinar como$", re.I)),
+        ("placeholder", re.compile(r"selecione como o signat.rio dever. assinar", re.I)),
+        ("role", ("combobox", re.compile(r"assinar como|signat.rio dever. assinar", re.I))),
+        ("css", '[data-testid*="signing-role" i], [data-testid*="signer-role" i]'),
+    ],
+    "signer_role_option_assinar": [
+        ("role", ("checkbox", re.compile(r"^assinar$", re.I))),
+        ("role", ("option", re.compile(r"^assinar$", re.I))),
+        ("text", re.compile(r"^assinar$", re.I)),
+    ],
+    "signer_role_add_button": [
+        ("role", ("button", re.compile(r"^adicionar$", re.I))),
+        ("text", re.compile(r"^adicionar$", re.I)),
+        ("css", 'button[data-testid*="add-signer-role" i]'),
+    ],
     "subject": [
+        ("css", '[data-testid="subjectInputField"] input, input[placeholder="Digite o assunto do e-mail aqui"]'),
         ("placeholder", re.compile(r"digite o assunto do e-mail aqui", re.I)),
         ("label", re.compile(r"assunto", re.I)),
         ("placeholder", re.compile(r"assunto", re.I)),
@@ -129,6 +192,7 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
         ("css", 'input[name*="subject" i], input[name*="assunto" i]'),
     ],
     "message": [
+        ("css", '[data-testid*="message" i] textarea, textarea[placeholder="Digite sua mensagem aqui."], [data-testid*="message" i] [contenteditable="true"]'),
         ("placeholder", re.compile(r"digite sua mensagem aqui\.?", re.I)),
         ("label", re.compile(r"mensagem|corpo do e-?mail", re.I)),
         ("placeholder", re.compile(r"mensagem|escreva.*e-?mail", re.I)),
@@ -142,9 +206,9 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
     ],
     "observer_email": [
         ("css", 'input[type="email"][name*="observer" i], input[name*="observador" i]'),
-        ("label", re.compile(r"^e-?mail do observador$", re.I)),
-        ("placeholder", re.compile(r"^e-?mail do observador$", re.I)),
-        ("role", ("textbox", re.compile(r"e-?mail do observador", re.I))),
+        ("placeholder", re.compile(r"^digite o e-?mail$", re.I)),
+        ("label", re.compile(r"e-?mail.*observador|quem vai acompanhar a assinatura", re.I)),
+        ("role", ("textbox", re.compile(r"e-?mail.*observador|digite o e-?mail", re.I))),
     ],
     "observer_add": [
         ("role", ("button", re.compile(r"^(adicionar|incluir) observador$", re.I))),
@@ -155,6 +219,24 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
         ("role", ("button", re.compile(r"^(confirmar|salvar) observadores?$", re.I))),
         ("text", re.compile(r"^(confirmar|salvar) observadores?$", re.I)),
         ("css", 'button[data-testid*="observer-confirm" i]'),
+    ],
+    "observer_notification": [
+        ("label", re.compile(r"quando será notificado", re.I)),
+        ("role", ("combobox", re.compile(r"quando será notificado", re.I))),
+        ("placeholder", re.compile(r"^selecione\.\.\.$", re.I)),
+        ("css", 'select[name*="notify" i], select[name*="notification" i]'),
+    ],
+    "observer_finalized_checkbox": [
+        ("label", re.compile(r"receber o documento finalizado", re.I)),
+        ("role", ("checkbox", re.compile(r"receber o documento finalizado", re.I))),
+        ("css", 'input[type="checkbox"][name*="final" i]'),
+    ],
+    "observer_add_plus": [
+        ("role", ("button", re.compile(r"^\+\s*adicionar$", re.I))),
+        ("role", ("button", re.compile(r"^adicionar$", re.I))),
+        ("text", re.compile(r"^\+\s*adicionar$", re.I)),
+        ("text", re.compile(r"^adicionar$", re.I)),
+        ("css", 'button[data-testid*="observer-add" i]'),
     ],
     "folder_current": [
         ("label", re.compile(r"pasta atual", re.I)),
@@ -174,6 +256,7 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
         ("css", 'select[name*="reminder" i], select[name*="lembrete" i]'),
     ],
     "dispatch": [
+        ("css", 'button[data-testid="finishEnvelopeButton"]'),
         ("role", ("button", re.compile(r"^(avançar|avancar|enviar documento|enviar documentos|enviar para assinatura|enviar)$", re.I))),
         ("text", re.compile(r"^(avançar|avancar|enviar documento|enviar documentos|enviar para assinatura|enviar)$", re.I)),
         ("css", 'button[data-testid*="send" i], button[data-testid*="advance" i]'),
@@ -226,6 +309,61 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
         ("label", re.compile(r"^lista compacta$", re.I)),
         ("text", re.compile(r"^lista compacta$", re.I)),
     ],
+    "view_report": [
+        ("role", ("link", re.compile(r"^ver relatório$", re.I))),
+        ("role", ("button", re.compile(r"^ver relatório$", re.I))),
+        ("text", re.compile(r"^ver relatório$", re.I)),
+    ],
+    "reports_menu": [
+        ("role", ("link", re.compile(r"^relatórios$", re.I))),
+        ("role", ("button", re.compile(r"^relatórios$", re.I))),
+        ("text", re.compile(r"^relatórios$", re.I)),
+    ],
+    "report_documents": [
+        ("role", ("link", re.compile(r"relatório de documentos", re.I))),
+        ("role", ("button", re.compile(r"relatório de documentos", re.I))),
+        ("text", re.compile(r"relatório de documentos", re.I)),
+    ],
+    "report_access_documents": [
+        ("role", ("button", re.compile(r"^acessar relatório$", re.I))),
+        ("link", re.compile(r"^acessar relatório$", re.I)),
+        ("text", re.compile(r"^acessar relatório$", re.I)),
+    ],
+    "report_start_date": [
+        ("label", re.compile(r"data inicial de criação", re.I)),
+        ("placeholder", re.compile(r"data inicial de criação", re.I)),
+        ("role", ("textbox", re.compile(r"data inicial de criação", re.I))),
+        ("css", 'input[name*="start" i], input[name*="initial" i]'),
+    ],
+    "report_end_date": [
+        ("label", re.compile(r"data final de criação", re.I)),
+        ("placeholder", re.compile(r"data final de criação", re.I)),
+        ("role", ("textbox", re.compile(r"data final de criação", re.I))),
+        ("css", 'input[name*="end" i], input[name*="final" i]'),
+    ],
+    "report_generate": [
+        ("role", ("button", re.compile(r"^gerar relatório$", re.I))),
+        ("text", re.compile(r"^gerar relatório$", re.I)),
+        ("css", 'button[data-testid*="generate-report" i]'),
+    ],
+    "report_table": [
+        ("css", "table tbody tr, [role='row']"),
+        ("xpath", '//table//tr | //*[@role="row"]'),
+    ],
+    "report_download_csv": [
+        ("role", ("button", re.compile(r"^baixar csv$", re.I))),
+        ("link", re.compile(r"^baixar csv$", re.I)),
+        ("text", re.compile(r"^baixar csv$", re.I)),
+    ],
+    "report_download_xlsx": [
+        ("role", ("button", re.compile(r"^baixar xlsx$", re.I))),
+        ("link", re.compile(r"^baixar xlsx$", re.I)),
+        ("text", re.compile(r"^baixar xlsx$", re.I)),
+    ],
+    "final_send_confirm": [
+        ("role", ("button", re.compile(r"^(confirmar envio|confirmar|enviar documento)$", re.I))),
+        ("text", re.compile(r"^(confirmar envio|confirmar|enviar documento)$", re.I)),
+    ],
     "pending_status": [
         ("text", re.compile(r"^(em andamento|aguardando assinatura|pendente|in progress)$", re.I)),
         ("css", '[class*="status" i], [data-testid*="status" i], [class*="badge" i]'),
@@ -252,9 +390,94 @@ SAFE_UI_LABEL = re.compile(
 PERSONAL_PATTERN = re.compile(r"@|\b\d{3}[. -]?\d{3}[. -]?\d{3}[- .]?\d{2}\b|\b\d{10,13}\b")
 
 
+def append_worker_log(line: str) -> None:
+    try:
+        with WORKER_LOG_PATH.open("a", encoding="utf-8") as output:
+            output.write(line + "\n")
+    except OSError:
+        pass
+
+
 def log(message: str, count: int | None = None) -> None:
     suffix = f": {count}" if count is not None else ""
-    print(f"[worker] {message}{suffix}", flush=True)
+    line = f"[{datetime.now().astimezone().isoformat(timespec='seconds')}] [worker] {message}{suffix}"
+    print(line, flush=True)
+    append_worker_log(line)
+
+
+def rastrear(etapa: str) -> None:
+    line = f"[{datetime.now().astimezone().strftime('%H:%M:%S')}] {etapa}"
+    print(line, flush=True)
+    append_worker_log(line)
+
+
+def set_worker_message(connection: Any, message: str) -> None:
+    connection.execute("UPDATE controle_robo SET mensagem_status=?,atualizado_em=CURRENT_TIMESTAMP WHERE id=1", (message,))
+    connection.commit()
+
+
+def safe_error_summary(error: BaseException) -> str:
+    if isinstance(error, PlaywrightTimeoutError):
+        return "tempo limite da interface"
+    if isinstance(error, (sqlite3.Error,)):
+        return "erro no banco de dados"
+    if isinstance(error, (URLError, TimeoutError, ConnectionError)):
+        return "falha de conexão"
+    message = str(error).casefold()
+    known_errors = (
+        ("botão adicionar documentos não encontrado", "botão Adicionar documentos não encontrado no dashboard"),
+        ("tela de signatários não carregou", "seção de signatários não apareceu"),
+        ("tela de mensagem do envelope não carregou", "campos de mensagem não apareceram"),
+        ("campo editável não encontrado para subject", "campo de assunto sem input editável"),
+        ("campo editável não encontrado para message", "campo de mensagem sem textarea editável"),
+        ("campo editável não encontrado para observer_email", "campo de e-mail observador sem input editável"),
+        ("campo editável não encontrado para agenda_signer_search", "campo de busca da agenda sem input editável"),
+        ("campo editável não encontrado para report_start_date", "campo Data inicial de criação sem input editável"),
+        ("campo editável não encontrado para report_end_date", "campo Data final de criação sem input editável"),
+        ("área de upload não encontrada", "área de upload não encontrada"),
+        ("seletor de arquivo do clicksign não abriu", "file chooser não abriu"),
+        ("upload concluído não apareceu", "Clicksign não confirmou o término do upload"),
+        ("botão enviar permaneceu desabilitado", "botão de envio desabilitado"),
+        ("e-mail do signatário ausente", "e-mail do signatário ausente"),
+        ("signatário não encontrado na agenda (cadastro automático desativado)", "signatário não encontrado na agenda; cadastro automático desativado"),
+        ("contato encontrado na agenda, mas não foi possível selecioná-lo", "checkbox do contato da agenda permaneceu desmarcado"),
+        ("dropdown assinar como não encontrado", "dropdown Assinar como não encontrado"),
+        ("opção de papel assinar não encontrada", "opção de papel Assinar não encontrada"),
+        ("botão adicionar do papel de assinatura não encontrado", "botão Adicionar do papel Assinar não encontrado"),
+        ("botão adicionar do papel de assinatura permaneceu desabilitado", "botão Adicionar do papel Assinar desabilitado"),
+        ("controle não entrou em rodando", "controle não confirmou estado RODANDO"),
+    )
+    for needle, summary in known_errors:
+        if needle in message:
+            return summary
+    http_status = re.search(r"http\s+(\d{3})", message)
+    if http_status:
+        return f"Turso HTTP {http_status.group(1)}"
+    return f"falha técnica ({type(error).__name__})"
+
+
+def safe_exception_diagnostic(error: BaseException) -> str:
+    worker_file = Path(__file__).resolve()
+    worker_frame = next(
+        (frame for frame in reversed(traceback.extract_tb(error.__traceback__)) if Path(frame.filename).resolve() == worker_file),
+        None,
+    )
+    line = worker_frame.lineno if worker_frame else 0
+    return f"{type(error).__name__} worker.py:{line} {safe_error_summary(error)}"
+
+
+def sanitize_traceback_text(text: str, item: Any | None = None) -> str:
+    secrets = [os.getenv("CLICKSIGN_EMAIL", ""), os.getenv("CLICKSIGN_PASSWORD", ""), os.getenv("TURSO_TOKEN", ""), os.getenv("TURSO_AUTH_TOKEN", "")]
+    if item is not None:
+        secrets.extend(str(row_value(item, field, "") or "") for field in ("nome", "cpf", "email_principal", "email_secundario", "caminho_pdf"))
+    for secret in secrets:
+        if secret:
+            text = re.sub(re.escape(secret), "[redigido]", text, flags=re.I)
+    text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[e-mail redigido]", text)
+    text = PERSONAL_PATTERN.sub("[dado redigido]", text)
+    text = re.sub(r"(?i)(https?://[^\s?]+)\?[^\s]+", r"\1?[consulta redigida]", text)
+    text = text.replace(str(ROOT), "<projeto>")
+    return text
 
 
 def parse_bool(value: str | None, default: bool) -> bool:
@@ -341,6 +564,7 @@ class TursoConnection:
         self.pipeline_url = parsed._replace(path=path, query="", fragment="").geturl()
         self.token = token
         self.closed = False
+        self._http_status_logged = False
 
     def execute(self, sql: str, parameters: Any = ()) -> TursoCursor:
         if self.closed:
@@ -354,8 +578,12 @@ class TursoConnection:
         request = Request(self.pipeline_url, data=body, headers={"Authorization":f"Bearer {self.token}", "Content-Type":"application/json"}, method="POST")
         try:
             with urlopen(request, timeout=30) as response:
+                if not self._http_status_logged:
+                    log("Turso HTTP Pipeline status", int(response.status))
+                    self._http_status_logged = True
                 payload = json.loads(response.read().decode("utf-8"))
         except HTTPError as error:
+            log("Turso HTTP Pipeline status", int(error.code))
             raise RuntimeError(f"Turso HTTP Pipeline retornou HTTP {error.code}.") from None
         except (URLError, TimeoutError, json.JSONDecodeError):
             raise RuntimeError("Falha de conexão ou resposta inválida no Turso HTTP Pipeline.") from None
@@ -402,6 +630,14 @@ def connect_db() -> sqlite3.Connection | TursoConnection:
     return connection
 
 
+def row_value(row: Any, key: str, default: Any = None) -> Any:
+    try:
+        value = row[key]
+        return default if value is None else value
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
 def ensure_worker_columns(connection: sqlite3.Connection) -> None:
     if isinstance(connection, TursoConnection):
         # Node ensureTables() applies the shared Turso schema/migrations before starting this worker.
@@ -415,6 +651,8 @@ def ensure_worker_columns(connection: sqlite3.Connection) -> None:
             "competencia_id": "INTEGER",
             "parar_ate_linha": "INTEGER",
             "continuar_no_erro": "INTEGER DEFAULT 1",
+            "mensagem_status": "TEXT",
+            "cadastrar_novo_signatario": "INTEGER DEFAULT 1",
         },
     }
     for table, definitions in columns.items():
@@ -442,6 +680,8 @@ def locator_candidates(scope: Page | Locator, key: str, allow_hidden: bool = Fal
                 candidate = scope.get_by_label(value, exact=False)
             elif kind == "placeholder":
                 candidate = scope.get_by_placeholder(value, exact=False)
+            elif kind == "link":
+                candidate = scope.get_by_role("link", name=value, exact=False)
             elif kind == "role":
                 role, name = value
                 candidate = scope.get_by_role(role, name=name, exact=False)
@@ -474,8 +714,93 @@ def fill_first(scope: Page | Locator, key: str, value: str, optional: bool = Fal
         if optional:
             return False
         raise RuntimeError("campo ausente")
-    target.fill(value, timeout=12_000)
-    return True
+    try:
+        if target.is_editable():
+            target.fill(value, timeout=12_000)
+            return True
+    except Exception:
+        pass
+
+    try:
+        nested_fields = target.locator("input, textarea, [contenteditable='true'], [role='textbox']")
+        for index in range(min(nested_fields.count(), 5)):
+            nested = nested_fields.nth(index)
+            try:
+                if nested.is_visible() and nested.is_editable():
+                    nested.fill(value, timeout=12_000)
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    if key == "agenda_signer_search" and isinstance(scope, Page):
+        try:
+            bounds = target.bounding_box()
+            if bounds:
+                click_point = {"x":min(60, max(8, bounds["width"] / 3)), "y":max(4, bounds["height"] / 2)}
+                target.click(position=click_point, force=True, timeout=5_000)
+            else:
+                target.click(force=True, timeout=5_000)
+            scope.keyboard.press("Control+A")
+            scope.keyboard.type(value, delay=15)
+            scope.keyboard.press("Enter")
+            scope.wait_for_timeout(250)
+            # Clicksign XFormField wrappers may keep their value in a non-editable host.
+            return True
+        except Exception:
+            pass
+
+    if optional:
+        return False
+    raise RuntimeError(f"campo editável não encontrado para {key}")
+
+
+def select_report_row_limit(page: Page) -> None:
+    label = re.compile(r"^número de linhas$", re.I)
+    dropdown = page.get_by_role("combobox", name=label)
+    dropdown = dropdown.first if dropdown.count() else None
+    if dropdown is None:
+        label_text = page.get_by_text(label, exact=True).first
+        for depth in range(1, 5):
+            container = label_text.locator(f"xpath=ancestor::*[{depth}]")
+            controls = container.locator("select:visible, [role='combobox']:visible, [aria-haspopup='listbox']:visible, button:visible")
+            if controls.count():
+                dropdown = controls.last
+                break
+    selected_text = ""
+    if dropdown is not None and dropdown.evaluate("element => element.tagName.toLowerCase()") == "select":
+        option_value = None
+        for candidate in dropdown.locator("option").all():
+            if re.fullmatch(r"5[.,]?000 linhas", candidate.inner_text().strip(), re.I):
+                option_value = candidate.get_attribute("value")
+                break
+        if option_value is None:
+            raise RuntimeError("opção de 5000 linhas indisponível")
+        dropdown.select_option(value=option_value, timeout=8_000)
+        selected_text = dropdown.locator("option:checked").inner_text().strip()
+    else:
+        if dropdown is not None:
+            dropdown.click(timeout=8_000)
+        else:
+            page.get_by_text(label, exact=True).click(timeout=8_000)
+        page.wait_for_timeout(150)
+        option_name = re.compile(r"^5[.,]?000 linhas$", re.I)
+        option = page.get_by_role("option", name=option_name).first
+        if not option.count():
+            option = page.get_by_text(option_name, exact=True).last
+        if not option.count():
+            raise RuntimeError("opção de 5000 linhas não apareceu no menu")
+        option.click(timeout=8_000)
+        page.wait_for_timeout(200)
+        if dropdown is not None:
+            selected_text = " ".join(filter(None, [dropdown.inner_text(), dropdown.get_attribute("aria-valuetext"), dropdown.get_attribute("value")]))
+        else:
+            selected = page.get_by_role("combobox", name=label)
+            if selected.count():
+                selected_text = " ".join(filter(None, [selected.first.inner_text(), selected.first.get_attribute("aria-valuetext"), selected.first.get_attribute("value")]))
+    if not re.search(r"(?<!\d)5[.,]?000\s+linhas?(?!\w)", selected_text, re.I):
+        raise RuntimeError("o seletor de linhas não confirmou 5000 linhas")
 
 
 def wait_for_candidate(scope: Page | Locator, key: str, timeout_ms: int = 15_000) -> Locator | None:
@@ -494,6 +819,53 @@ def wait_for_candidate(scope: Page | Locator, key: str, timeout_ms: int = 15_000
 def is_clicksign_app(page: Page) -> bool:
     parsed = urlparse(page.url)
     return parsed.hostname == "app.clicksign.com" and (parsed.path == "/app" or parsed.path.startswith("/app/"))
+
+
+def is_clicksign_dashboard(page: Page) -> bool:
+    parsed = urlparse(page.url)
+    return parsed.hostname == "app.clicksign.com" and (parsed.path == "/app/dashboard" or parsed.path.startswith("/app/dashboard/"))
+
+
+def is_clicksign_dashboard_url(value: str) -> bool:
+    parsed = urlparse(value or "")
+    return parsed.hostname == "app.clicksign.com" and (parsed.path == "/app/dashboard" or parsed.path.startswith("/app/dashboard/"))
+
+
+def is_clicksign_accounts_page(page: Page) -> bool:
+    parsed = urlparse(page.url)
+    return parsed.hostname == "app.clicksign.com" and parsed.path.rstrip("/") == "/accounts"
+
+
+def clicksign_account_id_from_url(value: str) -> str | None:
+    path = urlparse(value or "").path
+    match = re.search(r"/accounts/([A-Za-z0-9_-]+)/", path, re.I)
+    return match.group(1) if match else None
+
+
+def select_clicksign_account(page: Page, account_id: str) -> None:
+    account_link = page.locator(f'a[href*="/accounts/{account_id}"]:visible').first
+    if account_link.count():
+        account_link.click(timeout=12_000)
+    else:
+        account_name = os.getenv("CLICKSIGN_ACCOUNT_NAME", "Comunidade Católica Shalom").strip()
+        account_text = page.get_by_text(re.compile(re.escape(account_name), re.I)).first
+        if not account_text.count():
+            raise RuntimeError("seletor da conta Clicksign não apareceu na página de contas")
+        card_link = account_text.locator("xpath=ancestor::a[1]")
+        card_button = account_text.locator("xpath=ancestor::button[1]")
+        if card_link.count():
+            card_link.click(timeout=12_000)
+        elif card_button.count():
+            card_button.click(timeout=12_000)
+        else:
+            account_text.click(timeout=12_000)
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=15_000)
+    except PlaywrightTimeoutError:
+        pass
+    page.wait_for_timeout(500)
+    if is_clicksign_accounts_page(page):
+        raise RuntimeError("a seleção da conta Clicksign não abriu o espaço de trabalho")
 
 
 def fechar_modais_promocionais(page: Page) -> bool:
@@ -771,7 +1143,9 @@ def obter_contexto_e_pagina(playwright: Playwright):
         return None
 
     context = browser.contexts[0]
-    page = next((tab for tab in context.pages if is_clicksign_app(tab)), None)
+    page = next((tab for tab in context.pages if is_clicksign_dashboard(tab)), None)
+    if page is None:
+        page = next((tab for tab in context.pages if is_clicksign_app(tab)), None)
     if page is None:
         page = next((tab for tab in context.pages if urlparse(tab.url).hostname == "app.clicksign.com"), None)
     if page is None:
@@ -898,7 +1272,7 @@ class DispatchMayHaveSucceeded(RuntimeError):
         self.envelope_reference = envelope_reference
 
 
-def wait_for_dispatch_confirmation(page: Page, original_folder: str) -> str | None:
+def wait_for_dispatch_confirmation(page: Page, original_folder: str, fallback_reference: str) -> str:
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         confirmation = locator_candidates(page, "send_confirmation")
@@ -908,94 +1282,552 @@ def wait_for_dispatch_confirmation(page: Page, original_folder: str) -> str | No
             except Exception:
                 confirmation_text = ""
             if re.search(r"documento(s)? enviado(s)?|envelope enviado|enviado para assinatura|envio realizado", confirmation_text, re.I):
-                return extract_envelope_reference(page, original_folder)
+                return extract_envelope_reference(page, original_folder) or fallback_reference
         page.wait_for_timeout(500)
     reference = extract_envelope_reference(page, original_folder)
     if reference:
         return reference
-    raise DispatchMayHaveSucceeded(None)
+    raise DispatchMayHaveSucceeded(fallback_reference)
 
 
-def create_envelope(page: Page, item: sqlite3.Row, competency: sqlite3.Row, pdf_path: Path, dry_run: bool) -> str | None:
-    folder_reference = str(competency["clicksign_folder_url"] or "").strip()
+def upload_pdf_with_file_chooser(page: Page, pdf_path: Path) -> None:
+    rastrear("[ETAPA 3] Clicando em Adicionar documentos e anexando PDF via file_chooser")
+
+    def select_file(trigger: Locator) -> None:
+        with page.expect_file_chooser(timeout=15_000) as chooser_info:
+            trigger.click(timeout=15_000)
+        chooser_info.value.set_files(str(pdf_path.resolve()))
+
+    upload_area = locator_candidates(page, "upload_trigger")
+    if upload_area is None:
+        add_documents = wait_for_candidate(page, "new_envelope", 15_000)
+        if add_documents is None:
+            raise RuntimeError("botão Adicionar documentos não encontrado no dashboard Clicksign")
+        try:
+            select_file(add_documents)
+            return
+        except PlaywrightTimeoutError:
+            pass
+
+    upload_area = wait_for_candidate(page, "upload_trigger", 20_000)
+    if upload_area is None:
+        raise RuntimeError("área de upload não encontrada")
+    try:
+        select_file(upload_area)
+    except PlaywrightTimeoutError as error:
+        raise RuntimeError("seletor de arquivo do Clicksign não abriu") from error
+
+
+def wait_for_signer_listing(page: Page, email: str) -> None:
+    listed = page.get_by_text(email, exact=True).first
+    listed.wait_for(state="visible", timeout=10_000)
+
+
+def find_agenda_contact(page: Page, email: str, name_terms: list[str], require_name: bool = True) -> Locator | None:
+    dialogs = page.locator('[role="dialog"], [aria-modal="true"]')
+    scope: Page | Locator = dialogs.last if dialogs.count() else page
+    rows = scope.locator(SELECTORS["agenda_contact_rows"][0][1])
+    target_email = normalize_report_value(email)
+    targets_name = [normalize_report_value(name) for name in name_terms if normalize_report_value(name)]
+    for index in range(min(rows.count(), 500)):
+        row = rows.nth(index)
+        try:
+            row_text = normalize_report_value(row.inner_text(timeout=500))
+            if target_email and target_email in row_text:
+                if not require_name or any(name in row_text for name in targets_name):
+                    return row
+        except Exception:
+            continue
+    email_text = scope.get_by_text(email, exact=True).first
+    if email_text.count() and email_text.is_visible():
+        current = email_text
+        for _ in range(8):
+            try:
+                parent = current.locator("xpath=..")
+                parent_text = normalize_report_value(parent.inner_text(timeout=500))
+                has_checkbox = parent.get_by_role("checkbox").count() > 0 or parent.locator('input[type="checkbox"]').count() > 0
+                name_matches = not require_name or any(name in parent_text for name in targets_name)
+                if target_email in parent_text and name_matches and has_checkbox:
+                    return parent
+                current = parent
+            except Exception:
+                break
+    return None
+
+
+def select_signer_role_and_add(page: Page, email: str) -> None:
+    dialogs = page.locator('[role="dialog"], [aria-modal="true"]')
+    scope: Page | Locator = dialogs.last if dialogs.count() else page
+    dropdown = wait_for_candidate(scope, "signer_role_dropdown", 10_000)
+    if dropdown is None:
+        raise RuntimeError("dropdown Assinar como não encontrado")
+    if dropdown.evaluate("element => element.tagName.toLowerCase()") == "select":
+        dropdown.select_option(label="Assinar", timeout=8_000)
+    else:
+        # The custom combobox may already be expanded; don't click it closed again.
+        role_option = wait_for_candidate(page, "signer_role_option_assinar", 500)
+        if role_option is None:
+            try:
+                dropdown.click(timeout=3_000, no_wait_after=True)
+            except PlaywrightTimeoutError:
+                # Clicksign can render the listbox before Playwright's click settles.
+                pass
+            role_option = wait_for_candidate(page, "signer_role_option_assinar", 4_000)
+        if role_option is None:
+            try:
+                dropdown.focus(timeout=2_000)
+                page.keyboard.press("Enter")
+            except Exception:
+                try:
+                    dropdown.evaluate("element => element.click()")
+                except Exception:
+                    pass
+            role_option = wait_for_candidate(page, "signer_role_option_assinar", 4_000)
+        if role_option is None:
+            raise RuntimeError("opção de papel Assinar não encontrada")
+
+        if role_option.get_attribute("type") == "checkbox":
+            if not role_option.is_checked():
+                try:
+                    role_option.check(timeout=4_000)
+                except Exception:
+                    label_id = role_option.get_attribute("aria-labelledby") or ""
+                    label = page.locator(f'[id="{label_id}"]').first if label_id else role_option.locator("xpath=..")
+                    label.click(force=True, timeout=4_000)
+        elif role_option.get_attribute("role") == "checkbox":
+            if role_option.get_attribute("aria-checked") != "true":
+                role_option.click(force=True, timeout=4_000)
+        else:
+            role_option.click(timeout=4_000)
+
+    add_button = wait_for_candidate(scope, "signer_role_add_button", 10_000)
+    if add_button is None:
+        raise RuntimeError("botão Adicionar do papel de assinatura não encontrado")
+    deadline = time.monotonic() + 10
+    while add_button.is_disabled() and time.monotonic() < deadline:
+        page.wait_for_timeout(200)
+    if add_button.is_disabled():
+        raise RuntimeError("botão Adicionar do papel de assinatura permaneceu desabilitado")
+    add_button.click(timeout=8_000)
+    wait_for_signer_listing(page, email)
+
+
+def select_agenda_contact_row(page: Page, row: Locator) -> None:
+    checkbox = row.get_by_role("checkbox").first
+    if not checkbox.count():
+        checkbox = row.locator('input[type="checkbox"]').first
+    if not checkbox.count():
+        raise RuntimeError("seletor do contato na agenda indisponível")
+    if checkbox.is_checked():
+        return
+    label_ids = (checkbox.get_attribute("aria-labelledby") or "").split()
+    checkbox_id = checkbox.get_attribute("id") or ""
+    associated_labels = [page.locator(f'[id="{label_id}"]').first for label_id in label_ids]
+    if checkbox_id:
+        associated_labels.insert(0, page.locator(f'label[for="{checkbox_id}"]').first)
+    associated_labels.append(row.locator("label").first)
+    for label in associated_labels:
+        try:
+            if label.count() and label.is_visible():
+                label.click(force=True, timeout=3_000)
+                page.wait_for_timeout(150)
+                if checkbox.is_checked():
+                    return
+        except Exception:
+            continue
+
+    try:
+        if checkbox.is_enabled():
+            checkbox.check(timeout=3_000)
+            if checkbox.is_checked():
+                return
+    except Exception:
+        pass
+
+    try:
+        row_bounds = row.bounding_box()
+        checkbox_bounds = checkbox.bounding_box()
+        if row_bounds and checkbox_bounds:
+            position = {
+                "x":checkbox_bounds["x"] - row_bounds["x"] + checkbox_bounds["width"] / 2,
+                "y":checkbox_bounds["y"] - row_bounds["y"] + checkbox_bounds["height"] / 2,
+            }
+            row.click(position=position, force=True, timeout=3_000)
+        else:
+            row.click(force=True, timeout=3_000)
+    except Exception:
+        pass
+    page.wait_for_timeout(200)
+    if not checkbox.is_checked():
+        raise RuntimeError("contato encontrado na agenda, mas não foi possível selecioná-lo")
+
+
+def choose_signer_from_agenda(page: Page, email: str, name_terms: list[str]) -> bool:
+    agenda_button = locator_candidates(page, "signer_agenda")
+    if agenda_button is None:
+        rastrear("[AGENDA] Botão Signatário da agenda não visível")
+        return False
+    rastrear("[AGENDA] Abrindo agenda de signatários")
+    agenda_button.click(timeout=10_000)
+    search_field = wait_for_candidate(page, "agenda_signer_search", 6_000)
+    rastrear("[AGENDA] Buscando contato por nome do PDF, cadastro e e-mail")
+    if search_field is None:
+        row = find_agenda_contact(page, email, name_terms, require_name=False)
+    else:
+        row = None
+        for index, term in enumerate(dict.fromkeys(str(value).strip() for value in name_terms if str(value).strip())):
+            try:
+                fill_first(page, "agenda_signer_search", term)
+            except Exception:
+                rastrear("[AGENDA] Busca por nome não pôde ser preenchida; tentando outra consulta")
+                continue
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                row = find_agenda_contact(page, email, name_terms, require_name=True)
+                if row is not None:
+                    break
+                page.wait_for_timeout(250)
+            if row is not None:
+                break
+            if index == 0 and len(name_terms) > 1:
+                rastrear("[AGENDA] Nome do PDF não correspondeu; tentando nome do cadastro")
+        if row is None:
+            rastrear("[AGENDA] Tentando fallback de busca pelo e-mail")
+            try:
+                fill_first(page, "agenda_signer_search", email)
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    row = find_agenda_contact(page, email, name_terms, require_name=False)
+                    if row is not None:
+                        break
+                    page.wait_for_timeout(250)
+            except Exception:
+                row = find_agenda_contact(page, email, name_terms, require_name=False)
+    if row is None:
+        cancel = locator_candidates(page, "agenda_cancel")
+        if cancel is not None:
+            cancel.click(timeout=5_000)
+        rastrear("[AGENDA] Signatário não encontrado; verificando cadastro automático")
+        return False
+
+    rastrear("[AGENDA] Signatário correspondente encontrado; selecionando contato existente")
+    rastrear("[AGENDA] Ativando checkbox associado ao contato selecionado")
+    select_agenda_contact_row(page, row)
+
+    dialogs = page.locator('[role="dialog"], [aria-modal="true"]')
+    scope: Page | Locator = dialogs.last if dialogs.count() else page
+    click_first(scope, "advance")
+    select_signer_role_and_add(page, email)
+    wait_for_signer_listing(page, email)
+    return True
+
+
+def add_signer_to_envelope(page: Page, item: Any, pdf_path: Path, allow_new_signer: bool = True) -> bool:
+    rastrear("[ETAPA 5] Buscando signatário na agenda ou abrindo Signatário novo")
+    name = str(row_value(item, "nome", "") or "")
+    email = str(row_value(item, "email_principal", "") or "")
+    cpf = str(row_value(item, "cpf", "") or "")
+    if not email:
+        raise RuntimeError("e-mail do signatário ausente")
+
+    pdf_stem = Path(pdf_path).stem
+    filename_name = pdf_stem.rsplit("_", 1)[0] if "_" in pdf_stem else pdf_stem
+    agenda_names = list(dict.fromkeys([filename_name, name]))
+    if choose_signer_from_agenda(page, email, agenda_names):
+        return True
+    if not allow_new_signer:
+        raise RuntimeError("Signatário não encontrado na agenda (cadastro automático desativado)")
+    new_signer = locator_candidates(page, "add_signer")
+    if new_signer is None:
+        raise RuntimeError("seletor de novo signatário não encontrado")
+    new_signer.click(timeout=10_000)
+    fill_first(page, "signer_name", name)
+    fill_first(page, "signer_email", email)
+    cpf_field = locator_candidates(page, "signer_cpf")
+    if cpf and cpf_field is not None:
+        cpf_field.fill(cpf, timeout=8_000)
+    set_email_authentication(page)
+    click_first(page, "advance")
+    select_signer_role_and_add(page, email)
+    return True
+
+
+def select_observer_notification(page: Page) -> None:
+    dropdown = locator_candidates(page, "observer_notification")
+    if dropdown is None:
+        raise RuntimeError("seletor de notificação do observador não encontrado")
+    try:
+        if dropdown.evaluate("element => element.tagName.toLowerCase()") == "select":
+            options = dropdown.locator("option").all()
+            selected = None
+            fallback = None
+            for option in options:
+                label = " ".join(option.inner_text().split())
+                value = option.get_attribute("value") or ""
+                if not value or re.search(r"selecione", label, re.I):
+                    continue
+                fallback = fallback or option
+                if re.search(r"ao finalizar", label, re.I):
+                    selected = option
+                    break
+            selected = selected or fallback
+            if selected is None:
+                raise RuntimeError("opção de notificação indisponível")
+            dropdown.select_option(value=selected.get_attribute("value"), timeout=8_000)
+            return
+        dropdown.click(timeout=8_000)
+        options = page.locator('[role="option"]')
+        candidates = []
+        for index in range(min(options.count(), 20)):
+            option = options.nth(index)
+            if not option.is_visible():
+                continue
+            label = " ".join(option.inner_text(timeout=500).split())
+            if label and not re.search(r"selecione", label, re.I):
+                candidates.append((option, label))
+        if not candidates:
+            raise RuntimeError("opções de notificação indisponíveis")
+        selected = next((option for option, label in candidates if re.search(r"ao finalizar", label, re.I)), candidates[0][0])
+        selected.click(timeout=8_000)
+    except Exception as error:
+        if isinstance(error, RuntimeError):
+            raise
+        raise RuntimeError("falha ao selecionar notificação do observador") from error
+
+
+def add_observer_to_envelope(page: Page, email: str) -> None:
+    email_field = locator_candidates(page, "observer_email")
+    if email_field is None:
+        click_first(page, "observer_section")
+        email_field = wait_for_candidate(page, "observer_email", 8_000)
+    if email_field is None:
+        raise RuntimeError("campo de e-mail observador não encontrado")
+    fill_first(page, "observer_email", email)
+    select_observer_notification(page)
+    checkbox = locator_candidates(page, "observer_finalized_checkbox")
+    if checkbox is None:
+        raise RuntimeError("checkbox de documento finalizado do observador não encontrado")
+    ensure_custom_checkbox_checked(page, checkbox)
+    add_button = wait_for_candidate(page, "observer_add_plus", 10_000)
+    if add_button is None:
+        raise RuntimeError("botão Adicionar observador não encontrado")
+    add_deadline = time.monotonic() + 10
+    while add_button.is_disabled() and time.monotonic() < add_deadline:
+        page.wait_for_timeout(200)
+    if add_button.is_disabled():
+        raise RuntimeError("botão Adicionar observador permaneceu desabilitado")
+    add_button.click(timeout=8_000)
+    click_first(page, "observer_confirm", optional=True)
+
+
+def ensure_custom_checkbox_checked(page: Page, checkbox: Locator) -> None:
+    if checkbox.is_checked():
+        return
+    label_ids = (checkbox.get_attribute("aria-labelledby") or "").split()
+    checkbox_id = checkbox.get_attribute("id") or ""
+    labels = [page.locator(f'[id="{label_id}"]').first for label_id in label_ids]
+    if checkbox_id:
+        labels.insert(0, page.locator(f'label[for="{checkbox_id}"]').first)
+    try:
+        labels.append(checkbox.locator("xpath=ancestor::label[1]"))
+    except Exception:
+        pass
+    for label in labels:
+        try:
+            if not label.count() or not label.is_visible():
+                continue
+            label.evaluate("element => element.click()")
+            page.wait_for_timeout(150)
+            if checkbox.is_checked():
+                return
+        except Exception:
+            continue
+    try:
+        checkbox.evaluate("element => element.click()")
+        page.wait_for_timeout(150)
+    except Exception:
+        pass
+    if not checkbox.is_checked():
+        raise RuntimeError("checkbox Receber o documento finalizado não foi marcado")
+
+
+def confirmar_modal_envio(page: Page) -> None:
+    dialogs = page.locator('[role="dialog"], [aria-modal="true"]')
+    try:
+        for index in range(min(dialogs.count(), 4)):
+            dialog = dialogs.nth(index)
+            if not dialog.is_visible():
+                continue
+            confirm = locator_candidates(dialog, "final_send_confirm")
+            if confirm is not None and not confirm.is_disabled():
+                confirm.click(timeout=8_000)
+                return
+    except Exception:
+        return
+
+
+def native_button_is_disabled(button: Locator) -> bool:
+    try:
+        tag = button.evaluate("element => element.tagName.toLowerCase()")
+        if tag in {"button", "input"}:
+            return bool(button.evaluate("element => Boolean(element.disabled) || element.getAttribute('aria-disabled') === 'true'"))
+    except Exception:
+        pass
+    return button.is_disabled()
+
+
+def enviar_documento(page: Page, item: Any, competency: Any, pdf_path: Path, dry_run: bool) -> str | None:
+    rastrear("[ETAPA 2] Aguardando dashboard e botão Adicionar documentos")
+    folder_reference = str(row_value(competency, "pasta_clicksign_url", "") or row_value(competency, "clicksign_folder_url", "") or "").strip()
     base_url = os.getenv("CLICKSIGN_URL", "").strip() or DEFAULT_CLICKSIGN_URL
     navigation_url = folder_reference if urlparse(folder_reference).scheme in {"http", "https"} else base_url
-    if not navigation_url:
-        raise RuntimeError("pasta de assinatura ausente")
     if urlparse(folder_reference).scheme in {"http", "https"} or not is_clicksign_app(page):
         page.goto(navigation_url, wait_until="domcontentloaded", timeout=45_000)
-    if is_clicksign_app(page):
+    try:
+        page.wait_for_load_state("networkidle", timeout=15_000)
+    except PlaywrightTimeoutError:
+        pass
+    if urlparse(page.url).hostname == "app.clicksign.com":
         fechar_modais_promocionais(page)
-    click_first(page, "new_envelope")
-    page.wait_for_timeout(300)
-    upload = locator_candidates(page, "upload_file", allow_hidden=True)
-    if upload is None:
-        raise RuntimeError("upload ausente")
-    upload.set_input_files(str(pdf_path), timeout=15_000)
+    if locator_candidates(page, "upload_trigger") is None:
+        try:
+            page.wait_for_selector('text="Adicionar documentos"', timeout=15_000)
+        except PlaywrightTimeoutError:
+            if wait_for_candidate(page, "new_envelope", 1_000) is None:
+                raise RuntimeError("botão Adicionar documentos não encontrado no dashboard Clicksign")
+    upload_pdf_with_file_chooser(page, pdf_path)
+    rastrear("[ETAPA 3] Aguardando confirmação visual Upload concluído")
+    try:
+        page.wait_for_selector('text="Upload concluído"', timeout=30_000)
+    except PlaywrightTimeoutError as error:
+        raise RuntimeError("Clicksign não confirmou Upload concluído em 30 segundos") from error
+    try:
+        page.wait_for_load_state("networkidle", timeout=20_000)
+    except PlaywrightTimeoutError:
+        pass
     select_current_folder(page, folder_reference)
-    click_first(page, "advance", optional=True)
-    click_first(page, "add_signer", optional=True)
-    fill_first(page, "signer_name", str(item["nome"] or ""))
-    fill_first(page, "signer_email", str(item["email_principal"] or ""))
-    set_email_authentication(page)
-    click_first(page, "confirm_signer", optional=True)
-    click_first(page, "advance", optional=True)
-    fill_first(page, "subject", str(competency["assunto_email"] or ""), optional=True)
-    fill_first(page, "message", str(competency["mensagem_email"] or ""), optional=True)
+    rastrear("[ETAPA 4] Aguardando tela de Signatários")
+    if wait_for_candidate(page, "signers_heading", 1_500) is None:
+        click_first(page, "advance", optional=True)
+    if wait_for_candidate(page, "signers_heading", 20_000) is None:
+        raise RuntimeError("tela de signatários não carregou")
+    allow_new_signer = bool(int(row_value(competency, "cadastrar_novo_signatario", 1) or 0))
+    add_signer_to_envelope(page, item, pdf_path, allow_new_signer)
+    subject_field = wait_for_candidate(page, "subject", 1_500)
+    if subject_field is None:
+        click_first(page, "advance", optional=True)
+        subject_field = wait_for_candidate(page, "subject", 20_000)
+    if subject_field is None:
+        raise RuntimeError("tela de mensagem do envelope não carregou")
+    rastrear("[ETAPA 6] Preenchendo Assunto e Mensagem do e-mail")
+    competence_label = f"{row_value(competency, 'mes', '')}/{row_value(competency, 'ano', '')}"
+    subject = str(row_value(competency, "assunto_email", "") or f"Recibo de Prebenda - {competence_label}")
+    message = str(row_value(competency, "mensagem_mes", "") or row_value(competency, "mensagem_email", "") or f"Olá! Segue o recibo de prebenda referente a {competence_label} para assinatura eletrônica.")
+    fill_first(page, "subject", subject)
+    fill_first(page, "message", message)
     ensure_reminders(page)
-    observer_email = str(competency["email_observador"] or "").strip()
+    observer_email = str(row_value(competency, "email_observador", "") or "").strip()
     if observer_email:
-        click_first(page, "observer_section")
-        fill_first(page, "observer_email", observer_email)
-        added = click_first(page, "observer_add", optional=True)
-        if not added:
-            click_first(page, "observer_confirm")
-        else:
-            click_first(page, "observer_confirm", optional=True)
+        rastrear("[ETAPA 7] Configurando Observador (se informado na competência)")
+        add_observer_to_envelope(page, observer_email)
+    else:
+        rastrear("[ETAPA 7] Observador não configurado; etapa opcional ignorada")
     if dry_run:
         return None
-    dispatch_button = locator_candidates(page, "dispatch")
+    rastrear("[ETAPA 8] Verificando botão Enviar habilitado e enviando envelope")
+    rastrear("[ETAPA 8] Localizando button[data-testid=finishEnvelopeButton]")
+    dispatch_button = wait_for_candidate(page, "dispatch", 20_000)
     if dispatch_button is None:
         raise RuntimeError("botão de envio ausente")
+    rastrear("[ETAPA 8] Botão final localizado; aguardando habilitação")
+    enabled_deadline = time.monotonic() + 20
+    while native_button_is_disabled(dispatch_button) and time.monotonic() < enabled_deadline:
+        page.wait_for_timeout(250)
+    if native_button_is_disabled(dispatch_button):
+        disabled = dispatch_button.get_attribute("disabled")
+        aria_disabled = dispatch_button.get_attribute("aria-disabled")
+        raise RuntimeError(f"botão finishEnvelopeButton desabilitado no próprio elemento (disabled={bool(disabled)}, aria-disabled={aria_disabled or 'ausente'})")
+    rastrear("[ETAPA 8] Botão final habilitado; clicando Enviar")
+    fallback_reference = pdf_path.name
     try:
-        dispatch_button.click(timeout=15_000)
+        # Clicksign wraps this native button in an aria-disabled tooltip activator;
+        # the button's own disabled state is checked above before bypassing that wrapper.
+        dispatch_button.click(force=True, no_wait_after=True, timeout=15_000)
     except Exception as error:
-        raise DispatchMayHaveSucceeded(extract_envelope_reference(page, navigation_url)) from error
-    return wait_for_dispatch_confirmation(page, navigation_url)
+        raise DispatchMayHaveSucceeded(extract_envelope_reference(page, navigation_url) or fallback_reference) from error
+    confirmar_modal_envio(page)
+    return wait_for_dispatch_confirmation(page, navigation_url, fallback_reference)
 
 
-def safe_pdf_path(value: str | None) -> Path | None:
-    if not value:
+def safe_pdf_path(value: str | None, competency: Any | None = None) -> Path | None:
+    if value is None or not str(value).strip():
         return None
-    base = (ROOT / "recibos").resolve()
-    candidate = (ROOT / value).resolve()
-    try:
-        candidate.relative_to(base)
-    except ValueError:
-        return None
-    return candidate if candidate.is_file() and candidate.suffix.lower() == ".pdf" else None
+    normalized = os.path.normpath(str(value).strip().replace("\\", os.sep).replace("/", os.sep))
+    receipts_root = (BASE_DIR / "recibos").resolve()
+    source = Path(normalized)
+    candidate = source.resolve() if source.is_absolute() else (BASE_DIR / source).resolve()
+    candidates = [candidate]
+    filename = source.name
+    if filename and competency is not None:
+        month = str(row_value(competency, "mes", "") or "").strip()
+        year = str(row_value(competency, "ano", "") or "").strip()
+        if month and year:
+            fallback = (receipts_root / os.path.normpath(f"{month}-{year}") / filename).resolve()
+            if fallback != candidate:
+                candidates.append(fallback)
+    for option in candidates:
+        try:
+            option.relative_to(receipts_root)
+        except ValueError:
+            continue
+        if option.suffix.lower() == ".pdf" and option.is_file():
+            return option
+    return None
 
 
-def update_item_error(connection: sqlite3.Connection, item_id: int, attempts: int, code: str) -> None:
+def update_item_error(connection: sqlite3.Connection, item_id: int, attempts: int, code: str, summary: str | None = None) -> None:
     final = attempts >= MAX_ATTEMPTS
     connection.execute(
         "UPDATE prebendas_mensais SET tentativas=?,status_envio=?,codigo_erro=?,ultimo_erro=?,instrucao_resolucao=? WHERE id=?",
-        (attempts, "ERRO" if final else "PENDENTE", code, "Falha no processamento automático do Clicksign.", "Revise o PDF e os dados do signatário e tente novamente.", item_id),
+        (attempts, "ERRO" if final else "PENDENTE", code, summary or "Falha no processamento automático do Clicksign.", "Revise o PDF e os dados do signatário e tente novamente.", item_id),
     )
     connection.commit()
+
+
+def register_item_exception(connection: sqlite3.Connection, item_id: int, attempts: int, code: str, error: BaseException, formatted_traceback: str, item: Any = None) -> None:
+    diagnostic = safe_exception_diagnostic(error)
+    sanitized_traceback = sanitize_traceback_text(formatted_traceback, item)
+    rastrear(f"[EXCEÇÃO] {diagnostic}\n{sanitized_traceback}")
+    update_item_error(connection, item_id, min(attempts, MAX_ATTEMPTS), code, f"Erro técnico: {diagnostic}.")
+    set_worker_message(connection, f"Erro técnico: {diagnostic}.")
+    log(f"falha técnica no item: {diagnostic}", attempts)
 
 
 def process_pending(connection: sqlite3.Connection, page: Page, control: sqlite3.Row, dry_run: bool = False, only_competency: int | None = None) -> tuple[int, int]:
     competency_id = only_competency or control["competencia_id"]
     competency = get_competency(connection, int(competency_id) if competency_id else None)
     if competency is None:
+        set_worker_message(connection, "Nenhuma competência ativa selecionada.")
+        log("nenhuma competência selecionada")
         return 0, 0
-    cutoff = control["parar_ate_linha"] or control["parar_na_linha"]
+    set_worker_message(connection, "Conectado ao Clicksign; verificando recibos pendentes...")
+    cutoff_value = control["parar_ate_linha"] if control["parar_ate_linha"] is not None else control["parar_na_linha"]
+    cutoff = None
+    if cutoff_value is not None and str(cutoff_value).strip():
+        try:
+            numeric_cutoff = float(cutoff_value)
+            if not numeric_cutoff.is_integer() or numeric_cutoff < 1:
+                raise ValueError("parar_ate_linha inválido")
+            cutoff = int(numeric_cutoff)
+        except (TypeError, ValueError, OverflowError):
+            set_worker_message(connection, "Erro técnico: limite Parar até a linha inválido.")
+            log("limite Parar até a linha inválido")
+            return 0, 1
     continue_on_error = control["continuar_no_erro"]
     if continue_on_error is None:
         continue_on_error = 1 if control["modo_erro"] == "CONTINUAR" else 0
     rows = connection.execute(
-        """SELECT p.id,p.caminho_pdf,p.ordem_linha,p.tentativas,m.nome,m.email_principal,m.situacao_ativo,m.nao_enviar_padrao
+        """SELECT p.id,p.caminho_pdf,p.ordem_linha,p.tentativas,m.nome,m.cpf,m.email_principal,m.situacao_ativo,m.nao_enviar_padrao
            FROM prebendas_mensais p JOIN missionarios m ON m.id=p.missionario_id
            WHERE p.competencia_id=? AND p.status_envio='PENDENTE' AND p.caminho_pdf IS NOT NULL
              AND COALESCE(m.situacao_ativo,1)=1 AND COALESCE(m.nao_enviar_padrao,0)=0
@@ -1004,35 +1836,83 @@ def process_pending(connection: sqlite3.Connection, page: Page, control: sqlite3
     ).fetchall()
     processed = 0
     failed = 0
-    for item in rows:
-        if not dry_run:
-            active_control = query_control(connection)
-            if active_control is None or (active_control["status"] != "RODANDO" and int(active_control["ativo"] or 0) != 1):
-                break
-        line = item["ordem_linha"]
-        if cutoff and line is not None and int(line) > int(cutoff):
-            break
-        current_attempts = int(item["tentativas"] or 0)
-        if current_attempts >= MAX_ATTEMPTS:
-            update_item_error(connection, int(item["id"]), current_attempts, "MAX_ATTEMPTS")
+    stop_message = None
+    if not rows:
+        pending_count = connection.execute(
+            "SELECT COUNT(*) AS total FROM prebendas_mensais WHERE competencia_id=? AND status_envio='PENDENTE'",
+            (int(competency["id"]),),
+        ).fetchone()["total"]
+        if int(pending_count or 0) == 0:
+            status_message = "Nenhum recibo PENDENTE encontrado (verifique competência e Parar até a linha)."
+        elif cutoff:
+            eligible_line_count = connection.execute(
+                "SELECT COUNT(*) AS total FROM prebendas_mensais WHERE competencia_id=? AND status_envio='PENDENTE' AND (ordem_linha IS NULL OR ordem_linha<=?)",
+                (int(competency["id"]), int(cutoff)),
+            ).fetchone()["total"]
+            status_message = f"Nenhum recibo PENDENTE elegível até a linha {int(cutoff)}." if int(eligible_line_count or 0) == 0 else "Há recibos PENDENTE sem PDF válido ou não elegíveis para envio."
+        else:
+            status_message = "Há recibos PENDENTE sem PDF válido ou não elegíveis para envio."
+        set_worker_message(connection, status_message)
+        log("fila pendente elegível", 0)
+        return 0, 0
+
+    set_worker_message(connection, f"Conectado ao Clicksign; {len(rows)} recibo(s) elegível(is) na fila.")
+    log("itens pendentes elegíveis", len(rows))
+    for index, item in enumerate(rows, start=1):
+        rastrear("[ETAPA 1] Lendo fila e verificando arquivo PDF em disco")
+        try:
+            item_id = int(item["id"])
+            if not dry_run:
+                active_control = query_control(connection)
+                if active_control is None or (active_control["status"] != "RODANDO" and int(active_control["ativo"] or 0) != 1):
+                    stop_message = "Execução interrompida porque o robô foi pausado."
+                    set_worker_message(connection, stop_message)
+                    log("fila interrompida por pausa")
+                    break
+            raw_line = item["ordem_linha"]
+            line = None
+            if raw_line is not None and str(raw_line).strip():
+                numeric_line = float(raw_line)
+                if not numeric_line.is_integer():
+                    raise ValueError("ordem_linha não é inteira")
+                line = int(numeric_line)
+            current_attempts = int(item["tentativas"] or 0)
+            pdf_path = safe_pdf_path(item["caminho_pdf"], competency)
+        except Exception as error:
+            attempts = int(row_value(item, "tentativas", 0) or 0) + 1
+            register_item_exception(connection, int(row_value(item, "id", 0) or 0), attempts, "QUEUE_ITEM_ERROR", error, traceback.format_exc(), item)
             failed += 1
             if not continue_on_error:
+                stop_message = "Fila interrompida no primeiro erro conforme configuração."
                 break
             continue
-        pdf_path = safe_pdf_path(item["caminho_pdf"])
+        if cutoff and line is not None and line > int(cutoff):
+            stop_message = f"Limite da linha {int(cutoff)} atingido; os recibos restantes continuam pendentes."
+            log("limite de linha atingido", int(cutoff))
+            break
+        if current_attempts >= MAX_ATTEMPTS:
+            current_attempts = 0
+            connection.execute("UPDATE prebendas_mensais SET tentativas=0 WHERE id=? AND status_envio='PENDENTE'", (item_id,))
+            connection.commit()
+            log("tentativas reiniciadas para item PENDENTE", 0)
         if pdf_path is None:
-            update_item_error(connection, int(item["id"]), min(current_attempts + 1, MAX_ATTEMPTS), "PDF_INVALID")
+            update_item_error(connection, item_id, min(current_attempts + 1, MAX_ATTEMPTS), "PDF_INVALID", "Erro técnico: PDF local ausente ou fora da pasta recibos/.")
+            set_worker_message(connection, "Erro técnico: PDF ausente ou inválido.")
             failed += 1
             if not continue_on_error:
+                stop_message = "Fila interrompida no primeiro erro conforme configuração."
                 break
             continue
         success = False
         for attempt in range(current_attempts + 1, MAX_ATTEMPTS + 1):
             try:
-                envelope_id = create_envelope(page, item, competency, pdf_path, dry_run)
+                set_worker_message(connection, f"Enviando recibo {index} de {len(rows)} (tentativa {attempt}/{MAX_ATTEMPTS})...")
+                log("iniciando recibo da fila", index)
+                envelope_id = enviar_documento(page, item, competency, pdf_path, dry_run)
                 if dry_run:
                     processed += 1
                     success = True
+                    set_worker_message(connection, f"Simulação concluída para o recibo {index}.")
                     break
                 connection.execute(
                     "UPDATE prebendas_mensais SET tentativas=?,status_envio='AGUARDANDO_ASSINATURA',clicksign_envelope_id=?,data_envio=CURRENT_TIMESTAMP,codigo_erro=NULL,ultimo_erro=NULL,instrucao_resolucao=NULL WHERE id=?",
@@ -1041,6 +1921,8 @@ def process_pending(connection: sqlite3.Connection, page: Page, control: sqlite3
                 connection.commit()
                 processed += 1
                 success = True
+                set_worker_message(connection, "Enviado com sucesso; aguardando assinatura.")
+                log("envio confirmado", processed)
                 break
             except DispatchMayHaveSucceeded as error:
                 connection.execute(
@@ -1050,14 +1932,28 @@ def process_pending(connection: sqlite3.Connection, page: Page, control: sqlite3
                 connection.commit()
                 processed += 1
                 success = True
+                set_worker_message(connection, "Envio submetido; aguardando confirmação/sincronização do Clicksign.")
+                log("envio submetido com confirmação pendente", processed)
                 break
-            except Exception:
+            except Exception as error:
                 if not dry_run:
-                    update_item_error(connection, int(item["id"]), attempt, "CLICKSIGN_UI_ERROR")
+                    register_item_exception(connection, item_id, attempt, "CLICKSIGN_UI_ERROR", error, traceback.format_exc(), item)
+                else:
+                    diagnostic = safe_exception_diagnostic(error)
+                    sanitized_traceback = sanitize_traceback_text(traceback.format_exc(), item)
+                    rastrear(f"[EXCEÇÃO] {diagnostic}\n{sanitized_traceback}")
+                    log(f"falha técnica durante dry-run: {diagnostic}", attempt)
                 if attempt == MAX_ATTEMPTS:
                     failed += 1
         if not success and not continue_on_error:
+            stop_message = "Fila interrompida no primeiro erro conforme configuração."
             break
+    if stop_message:
+        set_worker_message(connection, stop_message)
+    elif processed or failed:
+        set_worker_message(connection, f"Disparos concluídos: {processed} enviado(s), {failed} falha(s).")
+    else:
+        set_worker_message(connection, "Fila verificada; nenhum item foi processado.")
     return processed, failed
 
 
@@ -1217,43 +2113,266 @@ def scan_receipt_section(page: Page, pending: dict[int, sqlite3.Row], section_ke
     return updates
 
 
+def normalize_report_value(value: Any) -> str:
+    text = str(value or "").strip().casefold()
+    decomposed = unicodedata.normalize("NFD", text)
+    return " ".join("".join(char for char in decomposed if unicodedata.category(char) != "Mn").split())
+
+
+def report_rows_from_csv(path: Path) -> list[dict[str, Any]]:
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
+    sample = text[:8192]
+    try:
+        delimiter = csv.Sniffer().sniff(sample, delimiters=";,").delimiter
+    except csv.Error:
+        delimiter = ";" if sample.count(";") > sample.count(",") else ","
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+    return [{normalize_report_value(key):value for key, value in row.items() if key is not None} for row in reader]
+
+
+def report_rows_from_xlsx(path: Path) -> list[dict[str, Any]]:
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        for sheet in workbook.worksheets:
+            values = iter(sheet.iter_rows(values_only=True))
+            for _ in range(20):
+                headers = next(values, None)
+                if headers is None:
+                    break
+                normalized_headers = [normalize_report_value(value) for value in headers]
+                if "nome do documento" in normalized_headers and "status do documento" in normalized_headers:
+                    return [dict(zip(normalized_headers, row)) for row in values]
+        raise RuntimeError("cabeçalho do relatório XLSX não encontrado")
+    finally:
+        workbook.close()
+
+
+def wait_for_report_form(page: Page, timeout_ms: int = 1_000) -> bool:
+    return wait_for_candidate(page, "report_start_date", timeout_ms) is not None
+
+
+def wait_for_page_idle(page: Page, timeout_ms: int = 20_000) -> None:
+    try:
+        page.wait_for_load_state("networkidle", timeout=timeout_ms)
+    except PlaywrightTimeoutError:
+        pass
+
+
+def start_document_report(page: Page, competency: Any) -> None:
+    if not wait_for_report_form(page):
+        opened = click_first(page, "view_report", optional=True)
+        if not opened and click_first(page, "reports_menu", optional=True):
+            opened = click_first(page, "report_documents", optional=True)
+            if not opened:
+                opened = click_first(page, "report_access_documents", optional=True)
+        if opened:
+            wait_for_page_idle(page)
+
+        if not wait_for_report_form(page, 2_000):
+            candidates = [
+                page.url,
+                str(row_value(competency, "pasta_clicksign_url", "") or ""),
+                str(row_value(competency, "clicksign_folder_url", "") or ""),
+                os.getenv("CLICKSIGN_URL", ""),
+            ]
+            account_id = next((found for candidate in candidates if (found := clicksign_account_id_from_url(candidate))), None)
+            if account_id:
+                report_url = f"https://app.clicksign.com/accounts/{account_id}/reports/documents"
+                rastrear("[SYNC] Abrindo rota direta do Relatório de Documentos da conta")
+                response = page.goto(report_url, wait_until="domcontentloaded", timeout=45_000)
+                if response is not None and response.status >= 400:
+                    raise RuntimeError(f"rota direta do relatório retornou HTTP {response.status}")
+                wait_for_page_idle(page)
+
+        if not wait_for_report_form(page, 15_000):
+            raise RuntimeError("formulário Relatório de Documentos não foi encontrado")
+
+    rastrear("[SYNC] Mantendo o intervalo padrão de criação do Clicksign")
+    rastrear("[SYNC] Selecionando limite de 5000 linhas")
+    select_report_row_limit(page)
+    rastrear("[SYNC] Gerando relatório de documentos")
+    click_first(page, "report_generate")
+    try:
+        page.wait_for_load_state("networkidle", timeout=30_000)
+    except PlaywrightTimeoutError:
+        pass
+    if wait_for_candidate(page, "report_download_csv", 30_000) is None:
+        raise RuntimeError("relatório não carregou o botão Baixar CSV")
+
+
+def download_report_rows(page: Page) -> list[dict[str, Any]]:
+    with tempfile.TemporaryDirectory(prefix="clicksign-report-") as temporary_directory:
+        csv_path = Path(temporary_directory) / "report.csv"
+        csv_button = wait_for_candidate(page, "report_download_csv", 5_000)
+        if csv_button is None:
+            raise RuntimeError("botão Baixar CSV indisponível")
+        rastrear("[SYNC] Baixando relatório em CSV")
+        with page.expect_download(timeout=30_000) as download_info:
+            csv_button.click(force=True, timeout=10_000)
+        download_info.value.save_as(str(csv_path))
+        return report_rows_from_csv(csv_path)
+
+
+def report_value(row: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        normalized_key = normalize_report_value(key)
+        if normalized_key in row:
+            return row[normalized_key]
+    return None
+
+
+def parse_finalization_date(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time()).strftime("%Y-%m-%d %H:%M:%S")
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for pattern in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, pattern).strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def report_row_matches(row: dict[str, Any], item: Any) -> bool:
+    document_name = normalize_report_value(report_value(row, "Nome do documento", "Nome Documento", "Documento"))
+    email = normalize_report_value(report_value(row, "Email", "E-mail", "E-mail do signatário", "Email do signatário"))
+    filename = Path(str(row_value(item, "caminho_pdf", "") or "")).name
+    filename_normalized = normalize_report_value(filename)
+    stem_normalized = normalize_report_value(Path(filename).stem)
+    missionary_name = normalize_report_value(row_value(item, "nome", ""))
+    document_matches = bool(document_name and (
+        document_name == filename_normalized
+        or document_name == stem_normalized
+        or (filename_normalized and filename_normalized in document_name)
+        or (stem_normalized and stem_normalized in document_name)
+        or (missionary_name and missionary_name in document_name)
+    ))
+    # The Clicksign account is shared: a non-matching document title must never match by signer email alone.
+    if document_name:
+        return document_matches
+    item_email = normalize_report_value(row_value(item, "email_principal", ""))
+    email_matches = bool(item_email and email and item_email in email)
+    return email_matches
+
+
+def ensure_reports_dashboard(page: Page, competency: Any) -> Page:
+    folder_url = str(row_value(competency, "pasta_clicksign_url", "") or row_value(competency, "clicksign_folder_url", "") or "").strip()
+    configured_url = os.getenv("CLICKSIGN_URL", "").strip()
+    candidates = [page.url, folder_url, configured_url]
+    dashboard_candidate = next((candidate for candidate in candidates if is_clicksign_dashboard_url(candidate)), None)
+    account_id = (
+        os.getenv("CLICKSIGN_ACCOUNT_ID", "").strip()
+        or next((found for candidate in candidates if (found := clicksign_account_id_from_url(candidate))), None)
+        or DEFAULT_CLICKSIGN_ACCOUNT_ID
+    )
+    target_url = dashboard_candidate or f"https://app.clicksign.com/app/dashboard/accounts/{account_id}/dashboard"
+    existing_dashboard = next((tab for tab in page.context.pages if is_clicksign_dashboard(tab) and f"/accounts/{account_id}/dashboard" in urlparse(tab.url).path), None)
+    if existing_dashboard is not None:
+        page = existing_dashboard
+        rastrear("[SYNC] Reutilizando a aba do dashboard Clicksign da conta configurada")
+    elif page.url != target_url:
+        rastrear("[SYNC] Abrindo diretamente o dashboard /app/dashboard/accounts/.../dashboard")
+        response = page.goto(target_url, wait_until="domcontentloaded", timeout=45_000)
+        if response is not None and response.status >= 400:
+            raise RuntimeError(f"dashboard da conta retornou HTTP {response.status}")
+    try:
+        page.wait_for_load_state("networkidle", timeout=15_000)
+    except PlaywrightTimeoutError:
+        pass
+    if is_clicksign_accounts_page(page):
+        rastrear("[SYNC] Selecionando a conta Clicksign na página de contas")
+        select_clicksign_account(page, account_id)
+        if not is_clicksign_dashboard(page):
+            rastrear("[SYNC] Abrindo dashboard após selecionar a conta")
+            response = page.goto(target_url, wait_until="domcontentloaded", timeout=45_000)
+            if response is not None and response.status >= 400:
+                raise RuntimeError(f"dashboard da conta retornou HTTP {response.status}")
+            try:
+                page.wait_for_load_state("networkidle", timeout=15_000)
+            except PlaywrightTimeoutError:
+                pass
+    if not is_clicksign_dashboard(page):
+        login_if_needed(page, os.getenv("CLICKSIGN_EMAIL", "").strip(), os.getenv("CLICKSIGN_PASSWORD", ""))
+        wait_for_app_page(page, 20_000)
+    if not is_clicksign_dashboard(page):
+        raise RuntimeError("dashboard Clicksign da conta não ficou acessível")
+    fechar_modais_promocionais(page)
+    if wait_for_candidate(page, "view_report", 10_000) is None and wait_for_candidate(page, "reports_menu", 2_000) is None:
+        raise RuntimeError("dashboard não exibiu atalhos para relatórios")
+    return page
+
+
 def synchronize_signatures(connection: sqlite3.Connection, page: Page, competency_id: int | None) -> int:
     control = query_control(connection)
     selected_id = competency_id or (int(control["competencia_id"]) if control and control["competencia_id"] else None)
     competency = get_competency(connection, selected_id)
     synchronized = 0
     try:
-        if not competency or not competency["clicksign_folder_url"]:
+        if not competency:
+            set_worker_message(connection, "Nenhuma competência selecionada para sincronização.")
             return 0
-        page.goto(str(competency["clicksign_folder_url"]), wait_until="domcontentloaded", timeout=45_000)
-        if is_clicksign_app(page):
-            fechar_modais_promocionais(page)
-        waiting = connection.execute(
-            """SELECT p.id,p.clicksign_envelope_id,p.caminho_pdf,m.nome
+        set_worker_message(connection, "Conectado ao Clicksign; abrindo relatório de documentos...")
+        page = ensure_reports_dashboard(page, competency)
+        start_document_report(page, competency)
+        report_rows = download_report_rows(page)
+        set_worker_message(connection, "Relatório carregado; cruzando documentos da competência...")
+        pending = connection.execute(
+            """SELECT p.id,p.caminho_pdf,p.status_envio,m.nome,m.email_principal
                FROM prebendas_mensais p JOIN missionarios m ON m.id=p.missionario_id
-               WHERE p.competencia_id=? AND p.status_envio='AGUARDANDO_ASSINATURA'""",
+               WHERE p.competencia_id=? AND p.status_envio IN ('PENDENTE','ENVIADO','AGUARDANDO_ASSINATURA')""",
             (int(competency["id"]),),
         ).fetchall()
-        pending = {int(item["id"]):item for item in waiting}
-        sections = [
-            ("sidebar_finalizados", "ASSINADO"),
-            ("sidebar_cancelados", "CANCELADO"),
-            ("sidebar_em_processo", "RECUSADO"),
-        ]
-        for section_key, status in sections:
-            for item_id, found_status in scan_receipt_section(page, pending, section_key, status):
-                if found_status == "ASSINADO":
-                    connection.execute("UPDATE prebendas_mensais SET status_envio='ASSINADO',data_assinatura=CURRENT_TIMESTAMP WHERE id=?", (item_id,))
+        updated_ids = set()
+        for report_row in report_rows:
+            status_text = normalize_report_value(report_value(report_row, "Status do documento", "Status"))
+            refused = normalize_report_value(report_value(report_row, "Com assinaturas recusadas", "Assinaturas recusadas")) in {"sim", "yes", "true", "1"}
+            if "cancelado" in status_text or refused:
+                target_status = "ERRO"
+            elif "finalizado" in status_text:
+                target_status = "ASSINADO"
+            elif "em processo" in status_text:
+                target_status = "AGUARDANDO_ASSINATURA"
+            else:
+                continue
+            final_date = parse_finalization_date(report_value(report_row, "Data de finalização", "Data de finalizacao"))
+            for item in pending:
+                item_id = int(item["id"])
+                if item_id in updated_ids or not report_row_matches(report_row, item):
+                    continue
+                if target_status == "ASSINADO":
+                    connection.execute(
+                        "UPDATE prebendas_mensais SET status_envio='ASSINADO',data_assinatura=COALESCE(?,CURRENT_TIMESTAMP),ultimo_erro=NULL,codigo_erro=NULL WHERE id=?",
+                        (final_date, item_id),
+                    )
+                elif target_status == "ERRO":
+                    connection.execute(
+                        "UPDATE prebendas_mensais SET status_envio='ERRO',ultimo_erro='Cancelado ou recusado no Clicksign',codigo_erro='CLICKSIGN_CANCELADO_RECUSADO' WHERE id=?",
+                        (item_id,),
+                    )
                 else:
-                    connection.execute("UPDATE prebendas_mensais SET status_envio=? WHERE id=?", (found_status, item_id))
+                    connection.execute("UPDATE prebendas_mensais SET status_envio='AGUARDANDO_ASSINATURA' WHERE id=?", (item_id,))
+                updated_ids.add(item_id)
                 synchronized += 1
         connection.commit()
+        set_worker_message(connection, f"Sincronização concluída: {synchronized} item(ns) atualizado(s).")
+        log("linhas do relatório sincronizadas", synchronized)
         return synchronized
     finally:
         connection.execute("UPDATE controle_robo SET acao_pendente=NULL,atualizado_em=CURRENT_TIMESTAMP WHERE id=1 AND acao_pendente='SINCRONIZAR'")
         connection.commit()
-
-
 def safe_map_text(value: str) -> str | None:
     text = " ".join((value or "").split())
     if not text or len(text) > 100 or PERSONAL_PATTERN.search(text) or not SAFE_UI_LABEL.fullmatch(text):
@@ -1303,14 +2422,36 @@ def worker_main(args: argparse.Namespace) -> int:
     connection = connect_db()
     ensure_worker_columns(connection)
     control = query_control(connection)
+    if args.enviar or args.sincronizar:
+        set_worker_message(connection, "Worker iniciado; preparando conexão com Clicksign...")
+        log("worker iniciado")
+    if args.enviar:
+        set_worker_message(connection, "Worker iniciado; aguardando o controle do painel mudar para RODANDO...")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not (control and (control["status"] == "RODANDO" or int(control["ativo"] or 0) == 1)):
+            time.sleep(0.25)
+            control = query_control(connection)
+        if not control or (control["status"] != "RODANDO" and int(control["ativo"] or 0) != 1):
+            set_worker_message(connection, "Erro técnico: o controle não entrou em RODANDO dentro de 10 segundos.")
+            log("controle não entrou em RODANDO", 0)
+            mark_robot_stopped(connection)
+            connection.close()
+            return 1
+        set_worker_message(connection, "Controle RODANDO confirmado; iniciando conexão com Clicksign...")
+        log("controle RODANDO confirmado")
 
     if args.sincronizar:
         selected_id = args.competencia_id or (int(control["competencia_id"]) if control and control["competencia_id"] else None)
+        sync_count = 0
+        sync_succeeded = False
         with sync_playwright() as playwright:
             session = obter_contexto_e_pagina(playwright)
             if session is None:
+                set_worker_message(connection, "Erro técnico: Chrome/CDP indisponível. Abra o Chrome e tente novamente.")
+                log("conexão Chrome/CDP indisponível")
                 try:
-                    log("PDFs antigos removidos", limpar_pdfs_antigos(connection=connection))
+                    removed = limpar_pdfs_antigos(connection=connection)
+                    log("PDFs antigos removidos", removed)
                 except Exception:
                     log("falha na limpeza de PDFs antigos", 1)
                 mark_robot_stopped(connection)
@@ -1318,11 +2459,14 @@ def worker_main(args: argparse.Namespace) -> int:
                 return 1
             browser, context, page = session
             try:
-                ensure_login(page, login_url, email, password)
-                count = synchronize_signatures(connection, page, selected_id)
-                log("assinaturas sincronizadas", count)
-            except Exception:
-                log("falha na sincronização", 1)
+                set_worker_message(connection, "Conectado ao Chrome; localizando dashboard Clicksign...")
+                sync_count = synchronize_signatures(connection, page, selected_id)
+                sync_succeeded = True
+                log("assinaturas sincronizadas", sync_count)
+            except Exception as error:
+                diagnostic = safe_exception_diagnostic(error)
+                set_worker_message(connection, f"Erro técnico: {diagnostic} durante a sincronização.")
+                log(f"falha na sincronização: {diagnostic}", 1)
                 return 1
             finally:
                 try:
@@ -1332,11 +2476,18 @@ def worker_main(args: argparse.Namespace) -> int:
                         sent, failed = process_pending(connection, page, current)
                         log("processados", sent)
                         log("falhas", failed)
-                except Exception:
-                    log("falha no processamento pendente", 1)
+                except Exception as error:
+                    diagnostic = safe_exception_diagnostic(error)
+                    set_worker_message(connection, f"Erro técnico: {diagnostic} ao processar fila pendente após sincronização.")
+                    log(f"falha no processamento pendente: {diagnostic}", 1)
                 try:
-                    log("PDFs antigos removidos", limpar_pdfs_antigos(connection=connection))
-                except Exception:
+                    removed = limpar_pdfs_antigos(connection=connection)
+                    log("PDFs antigos removidos", removed)
+                    if sync_succeeded:
+                        set_worker_message(connection, f"Sincronização concluída: {sync_count} item(ns) atualizado(s); {removed} PDF(s) antigo(s) removido(s).")
+                except Exception as error:
+                    if sync_succeeded:
+                        set_worker_message(connection, f"Sincronização concluída; erro técnico na limpeza ({safe_error_summary(error)}).")
                     log("falha na limpeza de PDFs antigos", 1)
                 mark_robot_stopped(connection)
                 try:
@@ -1373,32 +2524,42 @@ def worker_main(args: argparse.Namespace) -> int:
             session = obter_contexto_e_pagina(playwright)
             if session is None:
                 if args.enviar:
+                    set_worker_message(connection, "Erro técnico: Chrome/CDP indisponível. Abra o Chrome e tente novamente.")
                     mark_robot_stopped(connection)
                 connection.close()
                 return 1
             browser, context, page = session
             try:
+                if args.enviar:
+                    set_worker_message(connection, "Conectado ao Chrome; autenticando no Clicksign...")
                 ensure_login(page, login_url, email, password)
                 state = query_control(connection)
                 if state is None:
+                    set_worker_message(connection, "Erro técnico: estado do controle do robô indisponível.")
                     log("controle indisponível", 0)
                     return 1
+                if args.enviar:
+                    set_worker_message(connection, "Conectado ao Clicksign; verificando a fila da competência...")
                 sent, failed = process_pending(connection, page, state, dry_run=args.dry_run, only_competency=args.competencia_id)
                 log("simulados" if args.dry_run else "processados", sent)
                 log("falhas", failed)
-            except Exception:
-                log("falha no processamento", 1)
+            except Exception as error:
+                if args.enviar:
+                    set_worker_message(connection, f"Erro técnico: {safe_exception_diagnostic(error)} durante o disparo.")
+                log(f"falha no processamento: {safe_exception_diagnostic(error)}", 1)
                 return 1
             finally:
                 if args.enviar:
                     try:
                         current = query_control(connection)
                         if current and current["acao_pendente"] == "SINCRONIZAR":
-                            ensure_login(page, login_url, email, password)
                             count = synchronize_signatures(connection, page, int(current["competencia_id"]) if current["competencia_id"] else None)
+                            set_worker_message(connection, f"Sincronização pendente concluída: {count} item(ns) atualizado(s).")
                             log("assinaturas sincronizadas", count)
-                    except Exception:
-                        log("falha na sincronização pendente", 1)
+                    except Exception as error:
+                        diagnostic = safe_exception_diagnostic(error)
+                        set_worker_message(connection, f"Erro técnico: {diagnostic} na sincronização pendente.")
+                        log(f"falha na sincronização pendente: {diagnostic}", 1)
                     finally:
                         mark_robot_stopped(connection)
                 try:
@@ -1428,7 +2589,6 @@ def worker_main(args: argparse.Namespace) -> int:
                             continue
                         action = state["acao_pendente"]
                         if action == "SINCRONIZAR":
-                            ensure_login(page, login_url, email, password)
                             count = synchronize_signatures(connection, page, int(state["competencia_id"]) if state["competencia_id"] else None)
                             log("assinaturas sincronizadas", count)
                         elif state["status"] == "RODANDO" or int(state["ativo"] or 0) == 1:
@@ -1437,8 +2597,10 @@ def worker_main(args: argparse.Namespace) -> int:
                             if sent or failed:
                                 log("processados", sent)
                                 log("falhas", failed)
-                    except Exception:
-                        log("erro temporário no ciclo do worker", 1)
+                    except Exception as error:
+                        diagnostic = safe_exception_diagnostic(error)
+                        set_worker_message(connection, f"Erro técnico: {diagnostic} no ciclo do worker.")
+                        log(f"erro temporário no ciclo do worker: {diagnostic}", 1)
                     time.sleep(POLL_SECONDS)
             finally:
                 try:
@@ -1463,7 +2625,24 @@ def parse_args() -> argparse.Namespace:
 
 
 if __name__ == "__main__":
+    arguments = parse_args()
+    log("processo CLI iniciado")
+    exit_code = 0
     try:
-        raise SystemExit(worker_main(parse_args()))
+        exit_code = worker_main(arguments)
+    except Exception as error:
+        summary = safe_exception_diagnostic(error)
+        log(f"falha fatal no worker: {summary}")
+        try:
+            recovery_connection = connect_db()
+            ensure_worker_columns(recovery_connection)
+            set_worker_message(recovery_connection, f"Erro técnico: {summary}.")
+            if arguments.enviar or arguments.sincronizar:
+                mark_robot_stopped(recovery_connection)
+            recovery_connection.close()
+        except Exception:
+            pass
+        exit_code = 1
     finally:
         release_worker_lock()
+    raise SystemExit(exit_code)

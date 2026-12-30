@@ -17,5 +17,6 @@ recibos/
 .chrome-clicksign/
 .worker.lock
 .worker.lock.*.tmp
+worker.log
 __pycache__/
 *.pyc

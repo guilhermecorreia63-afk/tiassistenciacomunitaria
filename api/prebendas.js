@@ -121,7 +121,7 @@ export default async function handler(req, res) {
         const existingItem = await db.execute({ sql:"SELECT id FROM prebendas_mensais WHERE competencia_id = ? AND missionario_id = ? LIMIT 1", args:[competenciaId, missionary.id] });
         if (existingItem.rows.length) {
           await db.execute({
-            sql:"UPDATE prebendas_mensais SET ordem_linha=?, valor_sustento=?, valor_ferias_outros=?, inss=?, despesas_medicas=?, irrf=?, valor_liquido=?, caminho_pdf=?, status_envio='PENDENTE', codigo_erro=NULL, ultimo_erro=NULL, instrucao_resolucao=NULL WHERE id=?",
+            sql:"UPDATE prebendas_mensais SET ordem_linha=?, valor_sustento=?, valor_ferias_outros=?, inss=?, despesas_medicas=?, irrf=?, valor_liquido=?, caminho_pdf=?, status_envio='PENDENTE', tentativas=0, codigo_erro=NULL, ultimo_erro=NULL, instrucao_resolucao=NULL WHERE id=?",
             args:[values.ordem_linha, values.valor_sustento, values.valor_ferias_outros, values.inss, values.despesas_medicas, values.irrf, valorLiquido, values.caminho_pdf, Number(existingItem.rows[0].id)],
           });
           updated += 1;
@@ -142,10 +142,15 @@ export default async function handler(req, res) {
         const competenciaId = Number(body.competencia_id);
         if (!Number.isSafeInteger(competenciaId) || competenciaId < 1) return res.status(400).json({ error:"competencia_id inválido." });
         const result = await db.execute({
-          sql:"UPDATE prebendas_mensais SET status_envio='PENDENTE', codigo_erro=NULL, ultimo_erro=NULL, instrucao_resolucao=NULL WHERE competencia_id=? AND status_envio='ERRO'",
+          sql:"UPDATE prebendas_mensais SET status_envio='PENDENTE', tentativas=0, codigo_erro=NULL, ultimo_erro=NULL, instrucao_resolucao=NULL WHERE competencia_id=? AND status_envio='ERRO'",
           args:[competenciaId],
         });
-        return res.status(200).json({ updated:Number(result.rowsAffected) });
+        const updated = Number(result.rowsAffected);
+        await db.execute({
+          sql:"UPDATE controle_robo SET mensagem_status=? WHERE id=1 AND status!='RODANDO'",
+          args:[updated ? `${updated} erro(s) reprocessado(s); fila pendente pronta para disparo manual.` : "Nenhum erro para reprocessar; a fila permanece disponível para disparo manual."],
+        });
+        return res.status(200).json({ updated });
       }
       const id = getId(req, body);
       if (!id) return res.status(400).json({ error:"Informe um id válido para atualizar a prebenda." });
@@ -154,9 +159,10 @@ export default async function handler(req, res) {
       if (!updates.length) return res.status(400).json({ error:"Nenhum campo permitido para atualizar." });
       const status = body.status_envio === undefined ? undefined : String(body.status_envio).toUpperCase();
       if (status !== undefined && !["PENDENTE", "CRIADO/BAIXADO", "ENVIADO", "AGUARDANDO_ASSINATURA", "ASSINADO", "RECUSADO", "CANCELADO", "ERRO"].includes(status)) return res.status(400).json({ error:"status_envio inválido." });
+      if (status === "PENDENTE" && !updates.includes("tentativas")) updates.push("tentativas");
       const result = await db.execute({
         sql:`UPDATE prebendas_mensais SET ${updates.map((field) => `${field} = ?`).join(", ")} WHERE id = ?`,
-        args:[...updates.map((field) => field === "status_envio" ? status : body[field] === "" ? null : body[field]), id],
+        args:[...updates.map((field) => field === "status_envio" ? status : field === "tentativas" && status === "PENDENTE" ? 0 : body[field] === "" ? null : body[field]), id],
       });
       if (!Number(result.rowsAffected)) return res.status(404).json({ error:"Prebenda não encontrada." });
       return res.status(200).json({ id, updated:true });

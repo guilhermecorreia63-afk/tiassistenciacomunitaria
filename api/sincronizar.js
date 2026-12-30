@@ -19,7 +19,7 @@ export default async function handler(req, res) {
     const exists = await db.execute({ sql:"SELECT id FROM competencias WHERE id = ?", args:[competenciaId] });
     if (!exists.rows.length) return res.status(404).json({ error:"Competência não encontrada." });
     await db.execute({
-      sql:"UPDATE controle_robo SET acao_pendente='SINCRONIZAR', competencia_id=?, atualizado_em=CURRENT_TIMESTAMP WHERE id=1",
+      sql:"UPDATE controle_robo SET acao_pendente='SINCRONIZAR', competencia_id=?, mensagem_status='Sincronização solicitada; iniciando o worker local.', atualizado_em=CURRENT_TIMESTAMP WHERE id=1",
       args:[competenciaId],
     });
     const worker = await iniciarWorker("--sincronizar");
