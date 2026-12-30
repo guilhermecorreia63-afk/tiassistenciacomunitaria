@@ -2546,8 +2546,9 @@ def worker_main(args: argparse.Namespace) -> int:
                 log("assinaturas sincronizadas", sync_count)
             except Exception as error:
                 diagnostic = safe_exception_diagnostic(error)
+                safe_msg = safe_error_text(error, os.getenv("CLICKSIGN_EMAIL", ""), os.getenv("CLICKSIGN_PASSWORD", ""), os.getenv("TURSO_TOKEN", ""))[:260]
                 set_worker_message(connection, f"Erro técnico: {diagnostic} durante a sincronização.")
-                log(f"falha na sincronização: {diagnostic}", 1)
+                log(f"falha na sincronização: {diagnostic} | detalhe: {safe_msg}", 1)
                 return 1
             finally:
                 try:
