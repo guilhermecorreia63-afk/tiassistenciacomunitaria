@@ -9,6 +9,7 @@
     "gerar-pdfs": "node scripts/gerar-pdfs.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1199.0",
     "@libsql/client": "^0.15.15",
     "dotenv": "^16.4.7",
     "pdfkit": "^0.17.2",

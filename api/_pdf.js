@@ -1,9 +1,39 @@
 import PDFDocument from "pdfkit";
+import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import { createWriteStream } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureTables, getClient } from "./_db.js";
+
+function r2Configured() {
+  return ["R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]
+    .every((name) => String(process.env[name] || "").trim().length > 0);
+}
+
+let cachedR2Client = null;
+function getR2Client() {
+  if (!cachedR2Client) {
+    cachedR2Client = new S3Client({
+      region: "auto",
+      endpoint: String(process.env.R2_ENDPOINT || "").trim(),
+      credentials: {
+        accessKeyId: String(process.env.R2_ACCESS_KEY_ID || "").trim(),
+        secretAccessKey: String(process.env.R2_SECRET_ACCESS_KEY || "").trim(),
+      },
+    });
+  }
+  return cachedR2Client;
+}
+
+async function uploadPdfToR2(key, buffer) {
+  await getR2Client().send(new PutObjectCommand({
+    Bucket: String(process.env.R2_BUCKET || "").trim(),
+    Key: String(key).replace(/\\/g, "/").replace(/^\/+/, ""),
+    Body: buffer,
+    ContentType: "application/pdf",
+  }));
+}
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const months = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
@@ -45,13 +75,12 @@ function formatDate(value) {
 function writeReceipt(row, outputPath, month, year) {
   return new Promise((resolve, reject) => {
     const document = new PDFDocument({ size:"A4", margins:{ top:48, bottom:48, left:50, right:50 }, info:{ Title:"Recibo de Prebenda Pastoral", Author:"Sistema de Gestão de Prebendas" } });
-    const stream = createWriteStream(outputPath);
+    const chunks = [];
     let settled = false;
     const fail = (error) => { if (!settled) { settled = true; reject(error); } };
-    stream.once("error", fail);
+    document.on("data", (chunk) => chunks.push(chunk));
     document.once("error", fail);
-    stream.once("finish", () => { if (!settled) { settled = true; resolve(); } });
-    document.pipe(stream);
+    document.once("end", () => { if (!settled) { settled = true; resolve(Buffer.concat(chunks)); } });
 
     let y = 48;
     const usefulWidth = 495;
@@ -160,8 +189,10 @@ export async function generateReceiptPdfs(requestedCompetencyId = null) {
   const month = monthLabel(competency.mes);
   const year = Number(competency.ano);
   const folder = `${safeFilename(month)}-${year}`;
+  const useR2 = r2Configured();
+  const isVercel = Boolean(process.env.VERCEL);
   const outputDirectory = join(projectRoot, "recibos", folder);
-  await mkdir(outputDirectory, { recursive:true });
+  if (!isVercel) await mkdir(outputDirectory, { recursive:true });
   let generated = 0;
   const errors = [];
   for (const row of items.rows) {
@@ -169,7 +200,9 @@ export async function generateReceiptPdfs(requestedCompetencyId = null) {
     const outputPath = join(outputDirectory, filename);
     const relativePath = `recibos/${folder}/${filename}`;
     try {
-      await writeReceipt({ ...row, data_recibo:row.data_recibo || competency.data_recibo }, outputPath, month, year);
+      const pdfBuffer = await writeReceipt({ ...row, data_recibo:row.data_recibo || competency.data_recibo }, outputPath, month, year);
+      if (useR2) await uploadPdfToR2(relativePath, pdfBuffer);
+      if (!isVercel) await writeFile(outputPath, pdfBuffer);
       await db.execute({ sql:"UPDATE prebendas_mensais SET caminho_pdf = ? WHERE id = ?", args:[relativePath, Number(row.id)] });
       generated += 1;
     } catch {
