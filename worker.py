@@ -1769,6 +1769,34 @@ def enviar_documento(page: Page, item: Any, competency: Any, pdf_path: Path, dry
     return wait_for_dispatch_confirmation(page, navigation_url, fallback_reference)
 
 
+def r2_configured() -> bool:
+    return all((os.getenv(name) or "").strip() for name in ("R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"))
+
+
+def download_pdf_from_r2(key: str, dest_path: Path) -> bool:
+    if not r2_configured():
+        return False
+    try:
+        import boto3
+        from botocore.config import Config
+
+        client = boto3.client(
+            "s3",
+            endpoint_url=(os.getenv("R2_ENDPOINT") or "").strip(),
+            aws_access_key_id=(os.getenv("R2_ACCESS_KEY_ID") or "").strip(),
+            aws_secret_access_key=(os.getenv("R2_SECRET_ACCESS_KEY") or "").strip(),
+            region_name="auto",
+            config=Config(signature_version="s3v4"),
+        )
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        object_key = str(key).replace("\\", "/").lstrip("/")
+        client.download_file((os.getenv("R2_BUCKET") or "").strip(), object_key, str(dest_path))
+        return dest_path.is_file() and dest_path.stat().st_size > 0
+    except Exception as error:
+        rastrear(f"[R2] falha ao baixar PDF ({type(error).__name__})")
+        return False
+
+
 def safe_pdf_path(value: str | None, competency: Any | None = None) -> Path | None:
     if value is None or not str(value).strip():
         return None
@@ -1792,6 +1820,14 @@ def safe_pdf_path(value: str | None, competency: Any | None = None) -> Path | No
             continue
         if option.suffix.lower() == ".pdf" and option.is_file():
             return option
+    if r2_configured():
+        for option in candidates:
+            try:
+                option.relative_to(receipts_root)
+            except ValueError:
+                continue
+            if option.suffix.lower() == ".pdf" and download_pdf_from_r2(str(value).strip(), option):
+                return option
     return None
 
 
