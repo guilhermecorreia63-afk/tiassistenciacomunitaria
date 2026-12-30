@@ -955,12 +955,29 @@ def wait_for_app_page(page: Page, timeout_ms: int = 20_000) -> bool:
     return is_clicksign_app(page)
 
 
+def detect_login_blockers(page: Page) -> str | None:
+    try:
+        html_lower = (page.content() or "").lower()
+    except Exception:
+        return None
+    if any(token in html_lower for token in ("recaptcha", "hcaptcha", "turnstile", "cf-challenge", "captcha")):
+        return "CAPTCHA/desafio anti-bot detectado na pagina de login"
+    if any(token in html_lower for token in ("autenticação em duas etapas", "two-factor", "código de verificação", "codigo de verificacao")):
+        return "2FA/verificacao em duas etapas detectada"
+    return None
+
+
 def login_if_needed(page: Page, email: str, password: str) -> None:
     if is_clicksign_app(page):
         fechar_modais_promocionais(page)
         return
+    rastrear(f"[LOGIN] URL atual: {safe_url_for_log(page.url)}")
+    blocker = detect_login_blockers(page)
+    if blocker:
+        rastrear(f"[LOGIN] AVISO: {blocker}")
     email_field = locator_candidates(page, "login_email")
     password_field = locator_candidates(page, "login_password")
+    rastrear(f"[LOGIN] campo_email={'SIM' if email_field else 'NAO'} campo_senha={'SIM' if password_field else 'NAO'}")
     if email_field is None and password_field is None:
         return
     if email_field is not None:
@@ -970,20 +987,28 @@ def login_if_needed(page: Page, email: str, password: str) -> None:
         page.wait_for_timeout(500)
         if password_field is None:
             accessed_password = click_first(page, "login_access_password", optional=True)
+            rastrear(f"[LOGIN] clicou_acessar_com_senha={'SIM' if accessed_password else 'NAO'}")
             if not accessed_password:
-                click_first(page, "login_continue", optional=True)
+                clicked_continue = click_first(page, "login_continue", optional=True)
+                rastrear(f"[LOGIN] clicou_continuar={'SIM' if clicked_continue else 'NAO'}")
             password_field = wait_for_candidate(page, "login_password", 20_000)
+            rastrear(f"[LOGIN] campo_senha_apos_etapa1={'SIM' if password_field else 'NAO'}")
     if password_field is not None:
         if not password:
             raise RuntimeError("credencial de senha necessária")
         password_field.fill(password, timeout=12_000)
         click_first(page, "login_submit")
+        rastrear("[LOGIN] enviou formulario de login")
     try:
         page.wait_for_load_state("networkidle", timeout=15_000)
     except PlaywrightTimeoutError:
         pass
     page.wait_for_timeout(1200)
+    blocker_after = detect_login_blockers(page)
+    if blocker_after:
+        rastrear(f"[LOGIN] AVISO apos submit: {blocker_after}")
     if not wait_for_app_page(page, 20_000):
+        rastrear(f"[LOGIN] nao redirecionou; URL final: {safe_url_for_log(page.url)}")
         raise RuntimeError("redirecionamento para o painel não foi concluído")
     fechar_modais_promocionais(page)
 
