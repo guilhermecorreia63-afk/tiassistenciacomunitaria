@@ -1,0 +1,12 @@
+name: Teste Rápido de Runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirmar que o runner iniciou
+        run: echo "RUNNER OK - $(date -u)"
