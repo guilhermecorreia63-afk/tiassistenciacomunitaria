@@ -1,0 +1,59 @@
+name: Robô 1 - Enviar Recibos em Lote (Clicksign)
+
+on:
+  workflow_dispatch:
+    inputs:
+      competencia_id:
+        description: "ID da competência para enviar (opcional; usa a configurada no controle_robo)"
+        required: false
+        type: string
+      limite_lote:
+        description: "Quantidade máxima de recibos neste lote (recomendado: 50 a 100)"
+        required: false
+        default: "50"
+        type: string
+
+concurrency:
+  group: clicksign-enviar
+  cancel-in-progress: false
+
+jobs:
+  enviar-lote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar dependências Python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Instalar navegador Chromium (Playwright)
+        run: python -m playwright install --with-deps chromium
+
+      - name: Executar Robô 1 (envio em lote)
+        env:
+          TURSO_URL: ${{ secrets.TURSO_URL }}
+          TURSO_TOKEN: ${{ secrets.TURSO_TOKEN }}
+          CLICKSIGN_URL: ${{ secrets.CLICKSIGN_URL }}
+          CLICKSIGN_EMAIL: ${{ secrets.CLICKSIGN_EMAIL }}
+          CLICKSIGN_PASSWORD: ${{ secrets.CLICKSIGN_PASSWORD }}
+          CLICKSIGN_ACCOUNT_ID: ${{ secrets.CLICKSIGN_ACCOUNT_ID }}
+          CLICKSIGN_ACCOUNT_NAME: ${{ secrets.CLICKSIGN_ACCOUNT_NAME }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          COMPETENCIA_ID: ${{ inputs.competencia_id }}
+          LOTE_LIMITE: ${{ inputs.limite_lote }}
+          PLAYWRIGHT_HEADLESS: "1"
+        run: python worker.py --enviar
