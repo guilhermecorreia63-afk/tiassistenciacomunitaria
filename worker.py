@@ -996,8 +996,20 @@ def login_if_needed(page: Page, email: str, password: str) -> None:
     if password_field is not None:
         if not password:
             raise RuntimeError("credencial de senha necessária")
-        password_field.fill(password, timeout=12_000)
-        click_first(page, "login_submit")
+        try:
+            password_field.scroll_into_view_if_needed(timeout=5_000)
+        except Exception:
+            pass
+        try:
+            password_field.fill(password, timeout=12_000)
+        except Exception as fill_err:
+            rastrear(f"[LOGIN] fill senha falhou ({type(fill_err).__name__}), tentando click+type")
+            password_field.click(timeout=8_000)
+            page.keyboard.press("Control+a")
+            page.keyboard.type(password)
+        if not click_first(page, "login_submit", optional=True):
+            rastrear("[LOGIN] botao login_submit nao encontrado, pressionando Enter")
+            page.keyboard.press("Enter")
         rastrear("[LOGIN] enviou formulario de login")
     try:
         page.wait_for_load_state("networkidle", timeout=15_000)
