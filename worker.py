@@ -49,11 +49,10 @@ SELECTORS: dict[str, list[tuple[str, Any]]] = {
         ("xpath", '//input[contains(@placeholder,"mail") or contains(@name,"email")]'),
     ],
     "login_password": [
-        ("label", re.compile(r"senha|password", re.I)),
-        ("placeholder", re.compile(r"senha|password", re.I)),
-        ("role", ("textbox", re.compile(r"senha|password", re.I))),
         ("css", 'input[type="password"], input[autocomplete="current-password"]'),
         ("xpath", '//input[@type="password"]'),
+        ("label", re.compile(r"senha|password", re.I)),
+        ("role", ("textbox", re.compile(r"senha|password", re.I))),
     ],
     "login_submit": [
         ("role", ("button", re.compile(r"^(entrar|acessar|login|sign in)$", re.I))),
