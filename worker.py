@@ -1140,7 +1140,17 @@ def obter_contexto_e_pagina(playwright: Playwright):
             headless=True,
             args=["--no-sandbox", "--disable-dev-shm-usage"],
         )
-        context = browser.new_context(accept_downloads=True, viewport={"width": 1366, "height": 900})
+        context_kwargs: dict[str, Any] = {"accept_downloads": True, "viewport": {"width": 1366, "height": 900}}
+        storage_state_raw = (os.getenv("CLICKSIGN_STORAGE_STATE") or "").strip()
+        if storage_state_raw:
+            try:
+                parsed_state = json.loads(storage_state_raw)
+                if isinstance(parsed_state, dict):
+                    context_kwargs["storage_state"] = parsed_state
+                    rastrear("[AUTH] CLICKSIGN_STORAGE_STATE carregado no contexto Playwright")
+            except Exception as state_err:
+                rastrear(f"[AUTH] CLICKSIGN_STORAGE_STATE invalido ({type(state_err).__name__}); seguindo sem sessao salva")
+        context = browser.new_context(**context_kwargs)
         page = context.new_page()
         return browser, context, page
 

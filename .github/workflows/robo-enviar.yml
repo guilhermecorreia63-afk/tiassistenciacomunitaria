@@ -49,6 +49,7 @@ jobs:
           CLICKSIGN_PASSWORD: ${{ secrets.CLICKSIGN_PASSWORD }}
           CLICKSIGN_ACCOUNT_ID: ${{ secrets.CLICKSIGN_ACCOUNT_ID }}
           CLICKSIGN_ACCOUNT_NAME: ${{ secrets.CLICKSIGN_ACCOUNT_NAME }}
+          CLICKSIGN_STORAGE_STATE: ${{ secrets.CLICKSIGN_STORAGE_STATE }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
