@@ -1098,6 +1098,16 @@ def find_chrome_executable() -> Path | None:
 
 
 def obter_contexto_e_pagina(playwright: Playwright):
+    headless_env = (os.getenv("PLAYWRIGHT_HEADLESS") or "").strip().lower() in {"1", "true", "yes", "sim"}
+    if headless_env or (os.getenv("GITHUB_ACTIONS") or "").strip().lower() == "true":
+        browser = playwright.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+        context = browser.new_context(accept_downloads=True, viewport={"width": 1366, "height": 900})
+        page = context.new_page()
+        return browser, context, page
+
     cdp_url = os.getenv("CHROME_CDP_URL", DEFAULT_CDP_URL).strip() or DEFAULT_CDP_URL
     parsed = urlparse(cdp_url)
     host = parsed.hostname or "localhost"
@@ -1855,6 +1865,16 @@ def process_pending(connection: sqlite3.Connection, page: Page, control: sqlite3
         set_worker_message(connection, status_message)
         log("fila pendente elegível", 0)
         return 0, 0
+
+    lote_limite_raw = (os.getenv("LOTE_LIMITE") or "").strip()
+    if lote_limite_raw:
+        try:
+            lote_limite = int(lote_limite_raw)
+            if lote_limite > 0 and len(rows) > lote_limite:
+                log(f"aplicando LOTE_LIMITE={lote_limite} sobre {len(rows)} pendentes")
+                rows = rows[:lote_limite]
+        except ValueError:
+            log("LOTE_LIMITE inválido; ignorando limite de lote")
 
     set_worker_message(connection, f"Conectado ao Clicksign; {len(rows)} recibo(s) elegível(is) na fila.")
     log("itens pendentes elegíveis", len(rows))
