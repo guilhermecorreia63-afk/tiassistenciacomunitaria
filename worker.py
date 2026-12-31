@@ -415,6 +415,21 @@ def set_worker_message(connection: Any, message: str) -> None:
     connection.commit()
 
 
+def set_worker_history(connection: Any, kind: str, summary: str) -> None:
+    now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+    if kind == "sync":
+        connection.execute(
+            "UPDATE controle_robo SET ultima_sync_em=?, ultima_sync_resumo=?, atualizado_em=CURRENT_TIMESTAMP WHERE id=1",
+            (now_iso, summary),
+        )
+    elif kind == "send":
+        connection.execute(
+            "UPDATE controle_robo SET ultimo_envio_em=?, ultimo_envio_resumo=?, atualizado_em=CURRENT_TIMESTAMP WHERE id=1",
+            (now_iso, summary),
+        )
+    connection.commit()
+
+
 def safe_error_summary(error: BaseException) -> str:
     if isinstance(error, PlaywrightTimeoutError):
         return "tempo limite da interface"
@@ -2008,6 +2023,22 @@ def process_pending(connection: sqlite3.Connection, page: Page, control: sqlite3
         success = False
         for attempt in range(current_attempts + 1, MAX_ATTEMPTS + 1):
             try:
+                signer_email_check = str(row_value(item, "email_principal", "") or "").strip()
+                signer_name_check = str(row_value(item, "nome", "") or "").strip()
+                if not signer_name_check or not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", signer_email_check):
+                    if not dry_run:
+                        connection.execute(
+                            "UPDATE prebendas_mensais SET tentativas=?,status_envio='ERRO',codigo_erro='CADASTRO_INCOMPLETO',ultimo_erro=?,instrucao_resolucao=? WHERE id=?",
+                            (attempt, "Missionário sem nome ou e-mail válido no Cadastro Geral.", "Corrija nome/e-mail no Cadastro Geral ou marque 'Não enviar' antes de retomar a fila.", item_id),
+                        )
+                        connection.commit()
+                    line_label = f"linha {line}" if line is not None else f"item {item_id}"
+                    stop_message = f"Fila travada ({line_label}): missionário sem nome ou e-mail válido no Cadastro Geral. Corrija o cadastro ou marque 'Não enviar' para continuar."
+                    set_worker_message(connection, stop_message)
+                    rastrear(f"[TRAVA] {stop_message}")
+                    failed += 1
+                    success = False
+                    break
                 set_worker_message(connection, f"Enviando recibo {index} de {len(rows)} (tentativa {attempt}/{MAX_ATTEMPTS})...")
                 log("iniciando recibo da fila", index)
                 envelope_id = enviar_documento(page, item, competency, pdf_path, dry_run)
@@ -2047,15 +2078,24 @@ def process_pending(connection: sqlite3.Connection, page: Page, control: sqlite3
                     log(f"falha técnica durante dry-run: {diagnostic}", attempt)
                 if attempt == MAX_ATTEMPTS:
                     failed += 1
+        if stop_message:
+            break
         if not success and not continue_on_error:
             stop_message = "Fila interrompida no primeiro erro conforme configuração."
             break
     if stop_message:
         set_worker_message(connection, stop_message)
+        if not dry_run:
+            set_worker_history(connection, "send", f"{processed} enviado(s) · {failed} falha(s) · interrompido")
     elif processed or failed:
+        summary = f"{processed} enviado(s) · {failed} falha(s)"
         set_worker_message(connection, f"Disparos concluídos: {processed} enviado(s), {failed} falha(s).")
+        if not dry_run:
+            set_worker_history(connection, "send", summary)
     else:
         set_worker_message(connection, "Fila verificada; nenhum item foi processado.")
+        if not dry_run:
+            set_worker_history(connection, "send", "0 enviado(s) · nenhum item elegível")
     return processed, failed
 
 
@@ -2470,6 +2510,7 @@ def synchronize_signatures(connection: sqlite3.Connection, page: Page, competenc
                 synchronized += 1
         connection.commit()
         set_worker_message(connection, f"Sincronização concluída: {synchronized} item(ns) atualizado(s).")
+        set_worker_history(connection, "sync", f"CSV processado · {synchronized} item(ns) atualizado(s)")
         log("linhas do relatório sincronizadas", synchronized)
         return synchronized
     finally:
