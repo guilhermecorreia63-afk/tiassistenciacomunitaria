@@ -1760,11 +1760,37 @@ def enviar_documento(page: Page, item: Any, competency: Any, pdf_path: Path, dry
         pass
     if urlparse(page.url).hostname == "app.clicksign.com":
         fechar_modais_promocionais(page)
+    if is_clicksign_accounts_page(page):
+        account_id = (
+            os.getenv("CLICKSIGN_ACCOUNT_ID", "").strip()
+            or clicksign_account_id_from_url(navigation_url)
+            or DEFAULT_CLICKSIGN_ACCOUNT_ID
+        )
+        rastrear("[ETAPA 2] Página de seleção de contas detectada; selecionando conta")
+        select_clicksign_account(page, account_id)
+        try:
+            page.wait_for_load_state("networkidle", timeout=15_000)
+        except PlaywrightTimeoutError:
+            pass
     if locator_candidates(page, "upload_trigger") is None:
         try:
             page.wait_for_selector('text="Adicionar documentos"', timeout=15_000)
         except PlaywrightTimeoutError:
-            if wait_for_candidate(page, "new_envelope", 1_000) is None:
+            account_id = (
+                os.getenv("CLICKSIGN_ACCOUNT_ID", "").strip()
+                or clicksign_account_id_from_url(navigation_url)
+                or DEFAULT_CLICKSIGN_ACCOUNT_ID
+            )
+            dashboard_url = f"https://app.clicksign.com/app/dashboard/accounts/{account_id}/dashboard"
+            if page.url != dashboard_url:
+                rastrear("[ETAPA 2] Abrindo dashboard direto como fallback para localizar Adicionar documentos")
+                page.goto(dashboard_url, wait_until="domcontentloaded", timeout=45_000)
+                try:
+                    page.wait_for_load_state("networkidle", timeout=15_000)
+                except PlaywrightTimeoutError:
+                    pass
+                fechar_modais_promocionais(page)
+            if locator_candidates(page, "upload_trigger") is None and wait_for_candidate(page, "new_envelope", 5_000) is None:
                 raise RuntimeError("botão Adicionar documentos não encontrado no dashboard Clicksign")
     upload_pdf_with_file_chooser(page, pdf_path)
     rastrear("[ETAPA 3] Aguardando confirmação visual Upload concluído")
