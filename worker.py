@@ -861,18 +861,19 @@ def select_clicksign_account(page: Page, account_id: str) -> None:
     if account_link.count():
         account_link.click(timeout=12_000)
     else:
-        account_name = os.getenv("CLICKSIGN_ACCOUNT_NAME", "Comunidade Católica Shalom").strip()
+        account_name = (os.getenv("CLICKSIGN_ACCOUNT_NAME") or "").strip() or "Comunidade Católica Shalom"
         account_text = page.get_by_text(re.compile(re.escape(account_name), re.I)).first
-        if not account_text.count():
-            raise RuntimeError("seletor da conta Clicksign não apareceu na página de contas")
-        card_link = account_text.locator("xpath=ancestor::a[1]")
-        card_button = account_text.locator("xpath=ancestor::button[1]")
-        if card_link.count():
-            card_link.click(timeout=12_000)
-        elif card_button.count():
-            card_button.click(timeout=12_000)
+        if account_text.count():
+            card_link = account_text.locator("xpath=ancestor::a[1]")
+            card_button = account_text.locator("xpath=ancestor::button[1]")
+            if card_link.count():
+                card_link.click(timeout=12_000)
+            elif card_button.count():
+                card_button.click(timeout=12_000)
+            else:
+                account_text.click(timeout=12_000)
         else:
-            account_text.click(timeout=12_000)
+            page.goto(f"https://app.clicksign.com/app/dashboard/accounts/{account_id}/dashboard", wait_until="domcontentloaded", timeout=45_000)
     try:
         page.wait_for_load_state("domcontentloaded", timeout=15_000)
     except PlaywrightTimeoutError:
