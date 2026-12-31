@@ -7,8 +7,8 @@ export default async function handler(req, res) {
     const db = getClient();
 
     if (req.method === "GET") {
-      const result = await db.execute("SELECT ativo, parar_na_linha, parar_ate_linha, modo_erro, continuar_no_erro, modo_visivel, cadastrar_novo_signatario, status, competencia_id, acao_pendente, mensagem_status FROM controle_robo WHERE id = 1");
-      return res.status(200).json(result.rows[0] || { ativo:0, parar_na_linha:null, parar_ate_linha:null, modo_erro:"CONTINUAR", continuar_no_erro:1, modo_visivel:1, cadastrar_novo_signatario:1, status:"PAUSADO", competencia_id:null, acao_pendente:null, mensagem_status:null });
+      const result = await db.execute("SELECT ativo, parar_na_linha, parar_ate_linha, modo_erro, continuar_no_erro, modo_visivel, cadastrar_novo_signatario, status, competencia_id, acao_pendente, mensagem_status, ultima_sync_em, ultima_sync_resumo, ultimo_envio_em, ultimo_envio_resumo FROM controle_robo WHERE id = 1");
+      return res.status(200).json(result.rows[0] || { ativo:0, parar_na_linha:null, parar_ate_linha:null, modo_erro:"CONTINUAR", continuar_no_erro:1, modo_visivel:1, cadastrar_novo_signatario:1, status:"PAUSADO", competencia_id:null, acao_pendente:null, mensagem_status:null, ultima_sync_em:null, ultima_sync_resumo:null, ultimo_envio_em:null, ultimo_envio_resumo:null });
     }
 
     if (req.method === "POST" || req.method === "PUT") {

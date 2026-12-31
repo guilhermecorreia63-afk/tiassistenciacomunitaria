@@ -125,6 +125,10 @@ export async function ensureTables() {
       await ensureColumn(db, "controle_robo", "continuar_no_erro", "INTEGER DEFAULT 1");
       await ensureColumn(db, "controle_robo", "mensagem_status", "TEXT");
       await ensureColumn(db, "controle_robo", "cadastrar_novo_signatario", "INTEGER DEFAULT 1");
+      await ensureColumn(db, "controle_robo", "ultima_sync_em", "TEXT");
+      await ensureColumn(db, "controle_robo", "ultima_sync_resumo", "TEXT");
+      await ensureColumn(db, "controle_robo", "ultimo_envio_em", "TEXT");
+      await ensureColumn(db, "controle_robo", "ultimo_envio_resumo", "TEXT");
       await db.execute("UPDATE controle_robo SET status = CASE WHEN ativo = 1 THEN 'RODANDO' ELSE 'PAUSADO' END WHERE status IS NULL OR status = '' OR (status = 'PAUSADO' AND ativo = 1)");
     })().catch((error) => {
       schemaPromise = undefined;
